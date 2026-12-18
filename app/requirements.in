@@ -1,0 +1,10 @@
+pdf2zh-next==2.10.2
+huggingface_hub<1.0
+gradio==5.35.0
+keyring>=25
+fastapi
+uvicorn
+python-multipart
+httpx
+fonttools
+uharfbuzz

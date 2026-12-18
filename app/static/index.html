@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>PDF 雙語翻譯</title>
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232f5bb8'/%3E%3Ctext x='16' y='22' font-size='15' text-anchor='middle' fill='white' font-family='Microsoft JhengHei,sans-serif' font-weight='700'%3E譯%3C/text%3E%3C/svg%3E">
+<link rel="preload" as="font" type="font/woff2" href="/vendor/fonts/files/ibm-plex-sans-latin-wght-normal.woff2" crossorigin>
+<link rel="stylesheet" href="/vendor/fonts/ibm-plex-sans.css">
+<link rel="stylesheet" href="/vendor/fonts/noto-sans-tc.css">
+<link rel="stylesheet" href="/app.css">
+<script>
+  // Apply the saved theme and font settings before first paint.
+  try {
+    const ui = JSON.parse(localStorage.getItem("pdfzh.ui") || "{}");
+    if (ui.theme === "light" || ui.theme === "dark") document.documentElement.dataset.theme = ui.theme;
+    if (ui.fontSize) document.documentElement.style.fontSize = ui.fontSize + "px";
+    if (ui.fontFamily) document.documentElement.dataset.font = ui.fontFamily;
+  } catch (e) {}
+</script>
+</head>
+<body>
+<header class="topbar" id="topbar">
+  <a class="brand" href="#/" aria-label="回到書庫">
+    <span class="brand-mark" aria-hidden="true">譯</span>
+    <span class="brand-name">PDF 雙語翻譯</span>
+  </a>
+  <span class="spacer"></span>
+  <div class="service-chip" id="service-chip" hidden>
+    <label class="label-text small muted" for="service-select">翻譯服務</label>
+    <select class="select" id="service-select"></select>
+  </div>
+  <a class="btn ghost icon" href="#/settings" id="settings-link" aria-label="設定" title="設定">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+  </a>
+</header>
+<main id="app" class="view" aria-live="polite">
+  <div class="empty"><strong>載入中…</strong></div>
+</main>
+<div class="toast-stack" id="toasts" role="status"></div>
+<div class="drag-overlay" id="drag-overlay" hidden>放開滑鼠即可匯入 PDF</div>
+<input type="file" id="file-input" accept="application/pdf,.pdf" multiple hidden>
+<noscript><div class="empty"><strong>這個工具需要啟用 JavaScript。</strong></div></noscript>
+<script type="module" src="/app.js"></script>
+</body>
+</html>

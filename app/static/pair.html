@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>連線到 PDF 雙語翻譯</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232f5bb8'/%3E%3Ctext x='16' y='22' font-size='15' text-anchor='middle' fill='white' font-family='Microsoft JhengHei,sans-serif' font-weight='700'%3E譯%3C/text%3E%3C/svg%3E">
+<style>
+  :root {
+    --bg: oklch(0.975 0.004 250); --surface: #fff; --fg: oklch(0.25 0.02 255); --muted: oklch(0.52 0.02 255);
+    --line: oklch(0.9 0.008 250); --accent: oklch(0.47 0.13 258); --accent-fg: #fff; --bad: oklch(0.55 0.18 25);
+    --sunken: oklch(0.945 0.006 250);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: oklch(0.16 0.012 255); --surface: oklch(0.21 0.014 255); --fg: oklch(0.93 0.01 250);
+            --muted: oklch(0.7 0.015 250); --line: oklch(0.3 0.015 255); --accent: oklch(0.72 0.12 258);
+            --accent-fg: oklch(0.18 0.02 258); --bad: oklch(0.72 0.15 25); --sunken: oklch(0.18 0.012 255); }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; }
+  body {
+    display: grid; place-items: center; min-height: 100dvh; padding: 24px 18px;
+    background: var(--bg); color: var(--fg);
+    font: 16px/1.6 "Microsoft JhengHei", "PingFang TC", "Noto Sans TC", system-ui, sans-serif;
+  }
+  .card {
+    width: min(400px, 100%); padding: 28px 24px; border-radius: 24px; background: var(--surface);
+    border: 1px solid var(--line); box-shadow: 0 12px 40px -18px rgb(0 0 0 / 0.25);
+  }
+  .logo { width: 44px; height: 44px; border-radius: 14px; display: grid; place-items: center;
+          background: #2f5bb8; color: #fff; font-weight: 700; font-size: 20px; margin-bottom: 14px; }
+  h1 { margin: 0 0 6px; font-size: 21px; }
+  p { margin: 0 0 18px; color: var(--muted); font-size: 14.5px; }
+  label { display: block; font-size: 13.5px; color: var(--muted); margin: 14px 0 6px; }
+  input {
+    width: 100%; padding: 12px 16px; border-radius: 14px; border: 1px solid var(--line);
+    background: var(--sunken); color: var(--fg); font: inherit; outline: none;
+    transition: border-color 150ms, box-shadow 150ms;
+  }
+  input:focus { border-color: var(--accent); box-shadow: 0 0 0 4px color-mix(in oklab, var(--accent) 22%, transparent); }
+  #code { font-size: 28px; letter-spacing: 0.35em; text-align: center; font-variant-numeric: tabular-nums; padding: 10px 0 10px 0.35em; }
+  button {
+    width: 100%; margin-top: 20px; padding: 13px 18px; border: 0; border-radius: 999px;
+    background: var(--accent); color: var(--accent-fg); font: inherit; font-weight: 600; cursor: pointer;
+    transition: filter 150ms, transform 150ms;
+  }
+  button:active { transform: scale(0.98); }
+  button[disabled] { filter: saturate(0.3) opacity(0.6); cursor: default; }
+  .msg { min-height: 1.6em; margin: 12px 0 0; font-size: 14px; }
+  .msg.bad { color: var(--bad); }
+  .tip { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); font-size: 13px; color: var(--muted); }
+</style>
+</head>
+<body>
+<main class="card">
+  <div class="logo" aria-hidden="true">譯</div>
+  <h1>連線到 PDF 雙語翻譯</h1>
+  <p>第一次用這台裝置連線，請輸入電腦上「設定 → 手機連線」顯示的 6 位數配對碼。配對一次之後就會記住。</p>
+  <form id="f" autocomplete="off">
+    <label for="code">配對碼</label>
+    <input id="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required>
+    <label for="name">這台裝置的名稱（選填）</label>
+    <input id="name" maxlength="40" placeholder="例如：我的手機">
+    <button id="go" type="submit">連線</button>
+    <div class="msg" id="msg" role="status" aria-live="polite"></div>
+  </form>
+  <div class="tip">手機和電腦要連同一個 Wi-Fi。配對碼每 10 分鐘自動換新，請輸入電腦畫面上目前顯示的那一組。</div>
+</main>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const code = $("code"), msg = $("msg"), go = $("go");
+  const takeHash = () => {
+    const v = (location.hash || "").replace("#", "");
+    if (location.hash) history.replaceState(null, "", location.pathname);
+    if (/^\d{6}$/.test(v)) { code.value = v; return true; }
+    return false;
+  };
+  takeHash();
+  window.addEventListener("hashchange", () => { if (takeHash()) submit(); });
+
+  async function submit() {
+    const value = code.value.trim();
+    if (!/^\d{6}$/.test(value)) { msg.className = "msg bad"; msg.textContent = "請輸入 6 位數字"; code.focus(); return; }
+    go.disabled = true; msg.className = "msg"; msg.textContent = "連線中…";
+    try {
+      const res = await fetch("/api/pair", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: value, name: $("name").value }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `連線失敗（${res.status}）`);
+      msg.textContent = "配對完成，正在開啟書庫…";
+      location.replace("/");
+    } catch (e) {
+      msg.className = "msg bad";
+      msg.textContent = e.message === "Failed to fetch" ? "連不上電腦。請確認電腦上的翻譯工具還開著，而且手機和電腦在同一個 Wi-Fi。" : e.message;
+      go.disabled = false; code.select();
+    }
+  }
+  $("f").addEventListener("submit", (e) => { e.preventDefault(); submit(); });
+  code.addEventListener("input", () => { code.value = code.value.replace(/\D/g, "").slice(0, 6); });
+  if (/^\d{6}$/.test(code.value)) submit(); else code.focus();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,34 @@
+# Local runtime, user library, logs, and temporary QA artifacts
+runtime/
+data/
+.qa/
+.claude/
+
+# Python bytecode and virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+
+# Secrets, local configs, and temporary files
+.env
+.env.*
+secrets*
+*.log
+*.tmp
+*.part
+*.bak
+
+# Internal engineering handoff and pre-release checklists
+CLAUDE_工程交接.md
+交接_*.md
+交接說明_*.md
+發佈前驗收清單_*.md
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
