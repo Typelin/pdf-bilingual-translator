@@ -88,6 +88,12 @@ Windows 10 / 11 x64 · 可攜式 · AGPL-3.0
 
 ![在 FIPS 203 搜尋 key，原文與同一列的金鑰同步以橘色標示](docs/screenshots/paired-search-preview.png)
 
+### 硬體 Datasheet 規格表對照
+
+除了學術論文，也能直接翻譯硬體感測器規格書。下圖為 Seeed Studio MR60BHA2 60GHz 毫米波模組技術規格書（13 頁，關閉思考實測約 46.5 秒、約 1.98 萬 token）第 6 頁接腳定義表，左右對照保留 31 列完整表格格線、接腳代號與繁中說明。
+
+![Seeed Studio MR60BHA2 硬體規格書第 6 頁 31 列接腳定義表左右對照](docs/screenshots/datasheet-mr60bha2.png)
+
 <details>
 <summary>更多畫面 — 全文搜尋、翻譯進度與服務設定</summary>
 
@@ -134,7 +140,7 @@ foreach ($suite in "test_regressions", "test_batching", "test_glossary", "test_d
 
 ## 授權與致謝
 
-本專案採用 [GNU Affero General Public License v3.0](LICENSE)。部分截圖摘自 [NIST FIPS 203](https://doi.org/10.6028/NIST.FIPS.203)，中文譯文為機器翻譯示例。
+本專案採用 [GNU Affero General Public License v3.0](LICENSE)。部分截圖摘自 [NIST FIPS 203](https://doi.org/10.6028/NIST.FIPS.203) 與 Seeed Studio MR60BHA2 技術規格書，中文譯文為機器翻譯示例。
 
 - [**PDFMathTranslate-next**](https://github.com/PDFMathTranslate/PDFMathTranslate-next) 與 [**BabelDOC**](https://github.com/funstory-ai/BabelDOC)（AGPL-3.0）— PDF 版面分析、公式辨識與翻譯管線
 - [**PDF.js**](https://github.com/mozilla/pdf.js)（Apache-2.0）— 瀏覽器端 PDF 渲染與文字選取層

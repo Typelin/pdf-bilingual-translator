@@ -88,6 +88,12 @@ Search for **`key`** and step through matches with **Enter**. The orange highlig
 
 ![Searching for key in FIPS 203 highlights key and 金鑰 on the same row](docs/screenshots/paired-search-preview.png)
 
+### Hardware datasheet tables
+
+Beyond academic papers, the translator handles structured hardware datasheets as well. Shown below is page 6 (31-row pin definition table) of the Seeed Studio MR60BHA2 60GHz mmWave module specification (13 pages translated in ~46.5 s, ~19.8K tokens with reasoning off), preserving grid borders, pin identifiers, and Traditional Chinese notes side by side.
+
+![Seeed Studio MR60BHA2 datasheet page 6 pinout table translated side by side](docs/screenshots/datasheet-mr60bha2.png)
+
 <details>
 <summary>More screenshots — search, translation progress and API setup</summary>
 
@@ -134,7 +140,7 @@ When reporting a layout issue, include the app version, page number, font, and a
 
 ## License and acknowledgments
 
-Released under the [GNU Affero General Public License v3.0](LICENSE). Screenshots include excerpts from [NIST FIPS 203](https://doi.org/10.6028/NIST.FIPS.203). The Chinese translations are machine-generated examples.
+Released under the [GNU Affero General Public License v3.0](LICENSE). Screenshots include excerpts from [NIST FIPS 203](https://doi.org/10.6028/NIST.FIPS.203) and the Seeed Studio MR60BHA2 technical specification. The Chinese translations are machine-generated examples.
 
 - [**PDFMathTranslate-next**](https://github.com/PDFMathTranslate/PDFMathTranslate-next) & [**BabelDOC**](https://github.com/funstory-ai/BabelDOC) (AGPL-3.0) — PDF layout analysis, formula detection, and translation pipeline
 - [**PDF.js**](https://github.com/mozilla/pdf.js) (Apache-2.0) — browser-native PDF rendering and text layer
