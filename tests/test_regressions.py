@@ -555,6 +555,28 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(by_p["P2"]["days30"]["total"], 800)
             self.assertEqual(by_p["P2"]["all"]["total"], 2400)
 
+    def test_multicol_table_not_flattened_and_allcaps_toc_translated(self):
+        import layout_fix
+        # 4-column boot config table must NOT match 2-column pairs mode
+        rows = layout_fix._rows([
+            (119.5, 522.4, 124.8, 534.3, "0"), (198.2, 522.4, 203.5, 534.3, "0"),
+            (309.6, 522.4, 338.6, 534.3, "UART1"), (428.1, 522.4, 507.2, 534.3, "Serial port 1 starts"),
+            (119.5, 538.4, 124.8, 550.3, "0"), (198.2, 538.4, 203.5, 550.3, "1"),
+            (313.2, 538.4, 335.1, 550.3, "Flash"), (416.9, 538.4, 518.3, 550.3, "Flash startup in module"),
+            (119.5, 562.0, 124.8, 573.9, "1"), (198.2, 562.0, 203.5, 573.9, "0"),
+            (315.8, 562.0, 332.4, 573.9, "IIC0"), (420.8, 562.0, 514.5, 573.9, "Not supported"),
+            (119.5, 585.7, 124.8, 597.5, "1"), (198.2, 585.7, 203.5, 597.5, "1"),
+            (309.6, 585.7, 338.6, 597.5, "Debug"), (416.0, 585.7, 519.5, 597.5, "For software debugging"),
+        ])
+        self.assertIsNone(layout_fix._detect(rows))
+        # All-caps TOC headings must be translated (keep=False); short acronyms stay kept (keep=True)
+        dummy = [(54.0, 163.6, 260.5, 182.1, "1. PRODUCT INTRODUCTION")]
+        self.assertFalse(layout_fix._is_keep(dummy, "1. PRODUCT INTRODUCTION"))
+        self.assertFalse(layout_fix._is_keep(dummy, "4.1 FUNCTION PARAMETERS"))
+        self.assertFalse(layout_fix._is_keep(dummy, "SPECIFICATIONS"))
+        for acr in ("AES", "XOF", "KEM", "FIPS 203", "SHAKE128", "ML-KEM", "UART0"):
+            self.assertTrue(layout_fix._is_keep([(54.0, 100.0, 90.0, 112.0, acr)], acr), acr)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

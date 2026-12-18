@@ -98,8 +98,17 @@ FUNC_SIG = re.compile(r"^[^\s(]+\([^)]*\)[\u0300-\u036f]*$")  # algorithm/functi
 _INVIS = re.compile(r"[\u200b-\u200d\u2060\ufeff]")
 
 
+def _has_translatable_word(text):
+    if KEEP.search(text):
+        return True
+    # Translate all-caps English headings (e.g. "1. PRODUCT INTRODUCTION", "SPECIFICATIONS"),
+    # while preserving short acronyms / part codes (AES, XOF, FIPS 203, SHAKE128, ML-KEM).
+    words = [w for w in re.findall(r"[A-Za-z0-9-]+", text) if w.isalpha() and w.isupper()]
+    return len([w for w in words if len(w) >= 3]) >= 2 or any(len(w) >= 7 for w in words)
+
+
 def _is_keep(col, text):
-    if _is_leader(col[0]) or PAGE_NUMBER.match(text) or not KEEP.search(text):
+    if _is_leader(col[0]) or PAGE_NUMBER.match(text) or not _has_translatable_word(text):
         return True
     t = text.strip()
     return bool(FUNC_SIG.match(t) and re.search(r"[A-Za-z]", t))
@@ -185,6 +194,10 @@ def _detect(rows):
             and sum(ch.isalpha() for ch in titles) >= 2 * max(1, sum(ch.isdigit() for ch in titles))):
         return ("toc", right)
     if multi:
+        # Real 3+ column tables (e.g. BOOT1 | BOOT0 | Start mode | Remark) must not
+        # be flattened into 2-column pairs, or columns 2..N merge across borders.
+        if sum(len(r["cells"]) >= 3 for r in multi) >= max(2, 0.35 * len(multi)):
+            return None
         col, n_col = _mode([r["cells"][1][0] for r in multi])
         if n_col >= 3:
             return ("pairs", col)
