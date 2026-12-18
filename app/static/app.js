@@ -68,6 +68,7 @@ const S = { server: null, docs: [], queue: 0 };
 async function loadState() {
   S.server = await api("/api/state");
   renderServiceChip();
+  renderUpdateChip();
 }
 async function loadDocs() {
   const r = await api("/api/docs");
@@ -1098,8 +1099,8 @@ async function showReader(id) {
   });
   fetch(`/api/docs/${id}/reading`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...(doc.reading || { page: 1, offset: 0, zoom: "fit", view: reader.view }), opened: true }) }).catch(() => {});
   // The service picker and settings live in the reader's toolbar while reading.
-  const chip = $("#service-chip"), gear = $("#settings-link");
-  reader.el.slot.append(chip, gear);
+  const upd = $("#update-chip"), chip = $("#service-chip"), gear = $("#settings-link");
+  reader.el.slot.append(upd, chip, gear);
   // A translation styled by an older layout version is brought up to date once.
   const r = doc.result, layout = S.server?.pdf_fonts?.[0]?.layout;
   if (r?.has_mono && layout && r.style_stats?.layout !== layout && !isActive(doc)) applyFont(reader, id, r.font || "auto", true);
@@ -1112,7 +1113,7 @@ async function showReader(id) {
       clearTimeout(saveTimer); flush();
       window.removeEventListener("pagehide", onHide);
       document.removeEventListener("visibilitychange", onHide);
-      $("#topbar").append(chip, gear);
+      $("#topbar").append(upd, chip, gear);
       reader.destroy();
     },
   };
@@ -1228,6 +1229,8 @@ async function showSettings() {
 
         <section class="panel" id="lan-panel" aria-labelledby="set-lan"></section>
 
+        <section class="panel" id="update-panel" aria-labelledby="set-update"></section>
+
         <section class="panel" aria-labelledby="set-about">
           <div class="panel-head"><h2 id="set-about">服務狀態</h2></div>
           <dl class="kv">
@@ -1280,6 +1283,7 @@ async function showSettings() {
     $("#view-mode").onchange = (ev) => { ui.viewMode = ev.target.value === "auto" ? null : ev.target.value; saveUi(); };
     showDownload();
     mountLan($("#lan-panel"));
+    mountUpdate($("#update-panel"));
     const sd = $("#shutdown");
     if (sd) sd.onclick = async () => {
       if (sd.dataset.confirm !== "1") { sd.dataset.confirm = "1"; sd.textContent = "確定關閉？"; sd.classList.add("solid"); return; }
@@ -1411,6 +1415,251 @@ async function mountLan(el) {
       }
     } catch { /* keep the panel as is */ }
   }, 1000);
+}
+
+// ---------------------------------------------------------------------------
+// Updates: top-bar notice, changelog dialog, settings panel, result after restart
+// ---------------------------------------------------------------------------
+const UPDATE_STEP = { downloading: "下載中", verifying: "核對檔案指紋", ready: "已下載並驗證" };
+
+// Release notes are short Markdown: headings, bullets, `code`, **bold**, links.
+function mdLite(text) {
+  const inline = (s) => esc(s)
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/\[([^\]]+)\]\((https:\/\/[^)\s]+)\)/g, (_, t, u) => `<a href="${u}" target="_blank" rel="noopener noreferrer">${t}</a>`);
+  const out = [];
+  let list = false;
+  for (const raw of String(text || "").split(/\r?\n/)) {
+    const line = raw.trim();
+    const item = line.match(/^[-*]\s+(.*)$/);
+    if (!item && list) { out.push("</ul>"); list = false; }
+    if (!line) continue;
+    if (item) { if (!list) { out.push("<ul>"); list = true; } out.push(`<li>${inline(item[1])}</li>`); continue; }
+    const head = line.match(/^#{1,6}\s+(.*)$/);
+    out.push(head ? `<h4>${inline(head[1])}</h4>` : `<p>${inline(line)}</p>`);
+  }
+  if (list) out.push("</ul>");
+  return out.join("");
+}
+
+function changelogHtml(notes) {
+  if (!notes?.length) return `<p class="small muted">這一版沒有附更新說明。</p>`;
+  return `<div class="changelog">${notes.map((n) => `
+    <section><div class="changelog-ver"><strong class="num">v${esc(n.version)}</strong>${n.date ? `<span class="small muted">${esc(String(n.date).slice(0, 10).replaceAll("-", "/"))}</span>` : ""}</div>
+    ${mdLite(n.notes) || `<p class="small muted">沒有說明。</p>`}</section>`).join("")}</div>`;
+}
+
+function updateSummary(u) {
+  return { available: u.latest?.version || null, skipped: !!u.skipped, result: u.result?.status || null };
+}
+
+let resultShown = false;
+function renderUpdateChip() {
+  const chip = $("#update-chip");
+  if (!chip) return;
+  const u = S.server?.update;
+  const show = !!(u?.available && !u.skipped && S.server.client?.local);
+  chip.hidden = !show;
+  if (show) {
+    chip.innerHTML = `${I.download}<span>新版 <span class="num">${esc(u.available)}</span></span>`;
+    chip.title = `有新版本 ${u.available}，按一下看更新內容`;
+    chip.onclick = () => openUpdateDialog();
+  }
+  if (!resultShown && S.server?.client?.local && (u?.result === "ok" || u?.result === "failed")) {
+    resultShown = true;
+    openUpdateResult();
+  }
+}
+
+// The server checks GitHub shortly after starting; pick that up without a reload.
+async function refreshUpdate() {
+  try {
+    const u = await api("/api/update");
+    if (S.server) { S.server.update = updateSummary(u); renderUpdateChip(); }
+    return u;
+  } catch { return null; }
+}
+setTimeout(refreshUpdate, 15000);
+setInterval(refreshUpdate, 30 * 60 * 1000);
+
+async function openUpdateResult() {
+  const u = await refreshUpdate();
+  const r = u?.result;
+  if (!r || !["ok", "failed"].includes(r.status)) return;
+  const ok = r.status === "ok";
+  const dlg = document.createElement("dialog");
+  dlg.className = "sheet update-sheet";
+  dlg.setAttribute("aria-labelledby", "update-result-title");
+  dlg.innerHTML = `
+    <div class="sheet-body">
+      <div class="export-title"><h2 id="update-result-title">${ok ? `已更新到 ${esc(r.to)}` : "這次更新沒有完成"}</h2></div>
+      ${ok ? `<div class="notice ok">從 ${esc(r.from)} 更新到 ${esc(r.to)}。書庫、設定和金鑰都沿用原本的。</div>`
+        : `<div class="notice bad">${esc(r.message || "新版沒有正常啟動，已還原。")}<br>目前仍是 ${esc(u.current)}，可以照常使用。</div>`}
+      ${ok ? `<div><div class="label small">這次更新的內容</div>${changelogHtml(r.notes)}</div>` : `<p class="small muted">詳細紀錄在 data\\logs\\update.log。可以稍後在「設定」→「軟體更新」再試一次，或到 <a href="${esc(u.releases_url)}" target="_blank" rel="noopener noreferrer">GitHub 發布頁</a>手動下載。</p>`}
+    </div>
+    <div class="sheet-foot"><button type="button" class="btn primary" id="update-result-ok" autofocus>知道了</button></div>`;
+  document.body.append(dlg);
+  const done = async () => {
+    try { const s = await api("/api/update/dismiss", { method: "POST" }); if (S.server) { S.server.update = updateSummary(s); renderUpdateChip(); } } catch { /* shown again next time */ }
+  };
+  $("#update-result-ok", dlg).onclick = () => dlg.close();
+  dlg.onclose = () => { dlg.remove(); done(); };
+  dlg.showModal();
+}
+
+async function openUpdateDialog() {
+  let u;
+  try { u = await api("/api/update"); } catch (e) { toast(e.message, true); return; }
+  if (!u.latest) { toast("目前已是最新版本"); return; }
+  const dlg = document.createElement("dialog");
+  dlg.className = "sheet update-sheet";
+  dlg.setAttribute("aria-labelledby", "update-title");
+  document.body.append(dlg);
+  let timer = 0, applying = false;
+  const draw = () => {
+    const L = u.latest, d = u.download;
+    const mine = d.version === L.version;
+    const busy = mine && ["downloading", "verifying"].includes(d.status);
+    const pct = d.total ? Math.min(100, Math.round((d.received / d.total) * 100)) : 0;
+    const noAsset = !L.asset || !L.asset.sha256;
+    const keep = [$(".sheet-body", dlg)?.scrollTop || 0, $(".changelog", dlg)?.scrollTop || 0];
+    dlg.innerHTML = `
+      <div class="sheet-body">
+        <div class="export-title"><h2 id="update-title">有新版本 ${esc(L.version)}</h2>
+          <button type="button" class="btn ghost" id="update-close" ${applying ? "disabled" : ""}>關閉</button></div>
+        <div class="small muted">目前版本 <span class="num">${esc(u.current)}</span> → 新版本 <span class="num">${esc(L.version)}</span>${L.asset?.size ? `，下載約 ${fmtSize(L.asset.size)}` : ""}</div>
+        <div><div class="label small">更新內容</div>${changelogHtml(L.notes)}</div>
+        ${noAsset ? `<div class="notice warn">這一版沒有可自動安裝的檔案，請到 <a href="${esc(L.url)}" target="_blank" rel="noopener noreferrer">GitHub 發布頁</a>手動下載。</div>`
+          : !u.can_apply ? `<div class="notice warn">${esc(u.blocked)}</div>`
+          : `<div class="notice">更新只換程式檔，書庫、設定、金鑰和執行環境都保留。更新時服務會重新啟動約半分鐘，這個分頁會自動重新連上。舊版程式檔會先備份，新版沒有正常啟動就自動還原。</div>`}
+        ${busy || (mine && d.status === "ready") ? `<div class="update-progress"><div class="progress"><span style="width:${d.status === "downloading" ? pct : 100}%"></span></div>
+          <span class="small muted num">${UPDATE_STEP[d.status]}${d.status === "downloading" && d.total ? ` ${fmtSize(d.received)} / ${fmtSize(d.total)}` : ""}</span></div>` : ""}
+        ${mine && d.status === "error" ? `<div class="notice bad">${esc(d.error)}</div>` : ""}
+      </div>
+      <div class="sheet-foot">
+        <button type="button" class="btn ghost" id="update-skip" ${busy || applying ? "disabled" : ""}>略過這一版</button>
+        <span class="spacer"></span>
+        ${noAsset ? `<a class="btn primary" href="${esc(L.url)}" target="_blank" rel="noopener noreferrer">開啟發布頁</a>`
+          : `<button type="button" class="btn primary" id="update-go" ${!u.can_apply || busy || applying ? "disabled" : ""}>${applying ? "正在重新啟動…" : busy ? "下載中…" : mine && d.status === "error" ? "重試" : "下載並更新"}</button>`}
+      </div>`;
+    $(".sheet-body", dlg).scrollTop = keep[0];
+    const log = $(".changelog", dlg);
+    if (log) log.scrollTop = keep[1];
+    $("#update-close", dlg).onclick = () => dlg.close();
+    $("#update-skip", dlg).onclick = async () => {
+      try { const s = await api("/api/update/settings", { json: { skip: L.version } }); S.server.update = updateSummary(s); renderUpdateChip(); toast(`已略過 ${L.version}，有更新的版本時會再通知`); dlg.close(); }
+      catch (e) { toast(e.message, true); }
+    };
+    const go = $("#update-go", dlg);
+    if (go) go.onclick = async () => {
+      try { u = await api("/api/update/download", { method: "POST" }); draw(); poll(); }
+      catch (e) { toast(e.message, true); u = (await refreshUpdate()) || u; draw(); }
+    };
+  };
+  const apply = async () => {
+    applying = true; draw();
+    try { await api("/api/update/apply", { method: "POST" }); }
+    catch (e) { applying = false; toast(e.message, true); u = (await refreshUpdate()) || u; draw(); return; }
+    showUpdating(u.current, u.latest.version);
+  };
+  const poll = () => {
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      if (!dlg.isConnected) return;
+      try { u = await api("/api/update"); } catch { poll(); return; }
+      const d = u.download;
+      if (d.version === u.latest?.version && d.status === "ready") { draw(); return apply(); }
+      draw();
+      if (["downloading", "verifying"].includes(d.status)) poll();
+    }, 600);
+  };
+  dlg.oncancel = (e) => { if (applying) e.preventDefault(); };
+  dlg.onclose = () => { clearTimeout(timer); dlg.remove(); };
+  draw();
+  if (["downloading", "verifying"].includes(u.download.status)) poll();
+  dlg.showModal();
+}
+
+// The server is restarting; wait for it and reload into whichever version came up.
+function showUpdating(from, to) {
+  window.removeEventListener("hashchange", route);
+  try { current?.cleanup?.(); } catch { /* the page is being replaced */ }
+  current = null;
+  document.querySelectorAll("dialog").forEach((d) => d.remove());
+  document.body.innerHTML = `<div class="closed-screen"><div class="update-wait">
+    <h1>正在更新到 ${esc(to)}</h1>
+    <p class="muted" id="update-wait-msg">服務正在重新啟動，好了會自動重新載入這個分頁。</p>
+    <div class="progress indeterminate"><span></span></div>
+    <p class="small muted">桌面上會出現「PDF 雙語翻譯工具（更新中）」視窗顯示進度，不用動它。</p></div></div>`;
+  const started = Date.now();
+  let seen = false;
+  const tick = async () => {
+    try {
+      const res = await fetch("/api/health", { cache: "no-store" });
+      const h = await res.json();
+      // replaceState does not fire hashchange, so no view renders into the replaced page.
+      if (h.version !== from || seen) { history.replaceState(null, "", location.pathname); location.reload(); return; }
+    } catch { seen = true; /* old server gone; keep waiting for the new one */ }
+    const msg = $("#update-wait-msg");
+    if (msg && Date.now() - started > 4 * 60 * 1000) {
+      msg.textContent = "等待時間比平常久。請看桌面上的更新視窗；如果它已經關閉，執行「啟動翻譯工具」即可。";
+    }
+    setTimeout(tick, 1500);
+  };
+  setTimeout(tick, 2000);
+}
+
+function updatePanelHtml(u) {
+  const L = u.latest;
+  const status = u.error ? `<span class="pill warn">無法檢查</span> <span class="small muted">${esc(u.error)}</span>`
+    : L ? `<span class="pill run">有新版 ${esc(L.version)}</span>${u.skipped ? ` <span class="small muted">（已略過）</span>` : ""}`
+    : u.checked_at ? `<span class="pill ok">已是最新版本</span>` : `<span class="small muted">還沒檢查</span>`;
+  return `
+    <div class="panel-head"><h2 id="set-update">軟體更新</h2><span class="small muted">從 GitHub 發布頁取得新版，只換程式檔，書庫與設定保留</span></div>
+    <dl class="kv">
+      <dt>目前版本</dt><dd class="num">${esc(u.current)}</dd>
+      <dt>狀態</dt><dd>${status}</dd>
+      <dt>上次檢查</dt><dd>${u.checked_at ? esc(fmtAgo(u.checked_at)) : "—"}</dd>
+    </dl>
+    ${S.server.client?.local ? `
+    <label class="check"><input type="checkbox" id="update-auto" ${u.auto ? "checked" : ""}><span>自動檢查新版本（啟動時和每 12 小時查一次 GitHub，有新版會在右上角提示，不會自動安裝）</span></label>
+    ${!u.can_apply && u.blocked && L ? `<div class="notice warn">${esc(u.blocked)}</div>` : ""}
+    <div class="actions">
+      <button type="button" class="btn" id="update-check" ${u.checking ? "disabled" : ""}>${u.checking ? "檢查中…" : "檢查更新"}</button>
+      ${L ? `<button type="button" class="btn primary" id="update-open">查看更新內容</button>` : ""}
+      <a class="btn ghost" href="${esc(u.releases_url)}" target="_blank" rel="noopener noreferrer">所有版本與更新日誌</a>
+    </div>` : `<p class="small muted">要更新請在電腦上操作。</p>`}`;
+}
+
+async function mountUpdate(el) {
+  if (!el) return;
+  let u;
+  try { u = await api("/api/update"); } catch (e) { el.innerHTML = `<div class="panel-head"><h2 id="set-update">軟體更新</h2></div><p class="small muted">${esc(e.message)}</p>`; return; }
+  const render = () => {
+    if (!el.isConnected) return;
+    el.innerHTML = updatePanelHtml(u);
+    S.server.update = updateSummary(u); renderUpdateChip();
+    const auto = $("#update-auto", el);
+    if (auto) auto.onchange = async () => {
+      try { u = await api("/api/update/settings", { json: { auto: auto.checked } }); toast(auto.checked ? "已開啟自動檢查" : "已關閉自動檢查"); }
+      catch (e) { toast(e.message, true); }
+      render();
+    };
+    const check = $("#update-check", el);
+    if (check) check.onclick = async () => {
+      check.disabled = true; check.textContent = "檢查中…";
+      try {
+        u = await api("/api/update?check=1");
+        if (u.latest && u.skipped) u = await api("/api/update/settings", { json: { skip: null } });
+        toast(u.error ? u.error : u.latest ? `有新版本 ${u.latest.version}` : "目前已是最新版本", !!u.error);
+      } catch (e) { toast(e.message, true); }
+      render();
+    };
+    const open = $("#update-open", el);
+    if (open) open.onclick = () => openUpdateDialog();
+  };
+  render();
 }
 
 // ---------------------------------------------------------------------------

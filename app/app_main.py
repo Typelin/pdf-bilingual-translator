@@ -35,9 +35,10 @@ import terms
 import qr
 from search import SearchService
 from lan import COOKIE, COOKIE_MAX_AGE, LanAccess, is_loopback
+from updater import Updater, UpdateError
 
 APP_ID = "pdf-bilingual-translator"
-APP_VERSION = "1.0.1"
+APP_VERSION = "1.1.0"
 APP_DIR = Path(__file__).resolve().parent
 ROOT_DIR = APP_DIR.parent
 DATA_DIR = Path(os.environ.get("PDF_TRANSLATOR_DATA") or ROOT_DIR / "data")
@@ -53,6 +54,18 @@ config = ConfigStore(DATA_DIR)
 library = Library(DATA_DIR / "library")
 lan = LanAccess(config)
 searcher = SearchService()
+
+
+def _update_blocker() -> str | None:
+    if any((d.get("job") or {}).get("status") in ("queued", "running") for d in library.docs.values()):
+        return "還有文件正在翻譯或排隊，等翻譯完成（或取消）後再更新。"
+    if library.styling:
+        return "正在套用字型，請稍後再更新。"
+    return None
+
+
+updater = Updater(version=APP_VERSION, root=ROOT_DIR, app_dir=APP_DIR, data_dir=DATA_DIR,
+                  config=config, busy=_update_blocker)
 
 
 # ---- logging with secret redaction ------------------------------------------
@@ -234,7 +247,11 @@ async def lifespan(app: FastAPI):
             await lan.start(app, app.state.main_port)
         except ValueError as exc:
             logger.warning("%s", exc)
+    update_task = asyncio.create_task(updater.run_periodic())
     yield
+    update_task.cancel()
+    await asyncio.gather(update_task, return_exceptions=True)
+    await updater.close()
     await lan.stop()
     worker = app.state.jobs.worker
     worker.cancel()
@@ -250,7 +267,7 @@ app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
 # Reachable by other devices without pairing (the pairing page itself).
 PUBLIC_PATHS = {"/pair.html", "/api/pair"}
 # Only from this PC: turning LAN access on/off, pairing codes, shutting down.
-LOCAL_ONLY_PREFIXES = ("/api/lan", "/api/shutdown")
+LOCAL_ONLY_PREFIXES = ("/api/lan", "/api/shutdown", "/api/update/")
 UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
 
@@ -316,6 +333,7 @@ def state(request: Request):
         "target_lang": TARGET_LANG,
         "pdf_fonts": pdf_style.choices(),
         "version": APP_VERSION,
+        "update": updater.summary(),
         "data_dir": str(DATA_DIR),
         "client": {"local": request.state.local,
                    "device": (request.state.device or {}).get("name")},
@@ -654,6 +672,45 @@ def shutdown(request: Request):
     server: uvicorn.Server = request.app.state.server
     server.should_exit = True
     return {"ok": True}
+
+
+# ---- updates ----------------------------------------------------------------------------
+@app.get("/api/update")
+async def update_status(check: int = 0):
+    if check:
+        return await updater.check()
+    return updater.status()
+
+
+@app.post("/api/update/settings")
+async def update_settings(body: dict):
+    updater.set_prefs(body)
+    return updater.status()
+
+
+@app.post("/api/update/download")
+async def update_download():
+    try:
+        updater.start_download()
+    except UpdateError as exc:
+        raise HTTPException(409, str(exc))
+    return updater.status()
+
+
+@app.post("/api/update/apply")
+async def update_apply(request: Request):
+    try:
+        updater.apply(str(request.base_url))
+    except UpdateError as exc:
+        raise HTTPException(409, str(exc))
+    request.app.state.server.should_exit = True
+    return {"ok": True}
+
+
+@app.post("/api/update/dismiss")
+async def update_dismiss():
+    updater.dismiss_result()
+    return updater.status()
 
 
 app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")

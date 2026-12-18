@@ -14,12 +14,12 @@ Windows 10 / 11 x64 · Portable · AGPL-3.0
 
 ## Quick start
 
-1. Download `pdf-bilingual-translator-v1.0.1-windows.zip` from [Releases](https://github.com/Typelin/pdf-bilingual-translator/releases/latest) and extract the entire archive to a writable folder.
+1. Download `pdf-bilingual-translator-v1.1.0-windows.zip` from [Releases](https://github.com/Typelin/pdf-bilingual-translator/releases/latest) and extract the entire archive to a writable folder.
 2. Double-click **`啟動翻譯工具.bat`**. The first launch installs a private Python 3.12 environment and downloads the layout model, fonts and supporting assets. The assets alone are about 350 MB. You do not need Python or PowerShell 7 installed.
 3. Choose a translation service in the browser. Drop in a PDF with selectable text. Try two pages first to check terminology and layout before translating a long paper.
 4. When finished, use **設定 → 關閉服務** or **`關閉翻譯工具.bat`**. Closing the browser tab leaves the service running.
 
-**Upgrading.** Run `關閉翻譯工具.bat` in the old folder, then copy `app`, both `.bat` files and the guides from the new ZIP over it. Keep `data` and `runtime`. The library, settings and API keys carry over, nothing needs to be translated again, and the runtime is not downloaded again.
+**Updating.** From 1.1.0 on, a notice appears in the top bar when a new release is out. Open it to read the changelog and choose **下載並更新**. The app verifies the SHA-256 published by GitHub, backs up the program files and restores them if the new version does not start. To move from 1.0.x, update by hand once: run `關閉翻譯工具.bat` in the old folder, copy everything in the new ZIP over it, and keep `data` and `runtime`. The library, settings and API keys carry over, nothing needs to be translated again, and the runtime is not downloaded again. See [CHANGELOG.md](CHANGELOG.md).
 
 **Where your text goes.** Your library, layout processing and PDF export stay on the PC. A remote provider receives text for translation, including through the free Google option. For private material, use a model running locally and check the endpoint before translating.
 

@@ -254,6 +254,15 @@ class ConfigStore:
                         self._save()
                     return
 
+    def pref(self, name: str, default: Any = None) -> Any:
+        with self._lock:
+            return self.data.setdefault("prefs", {}).get(name, default)
+
+    def set_pref(self, name: str, value: Any) -> None:
+        with self._lock:
+            self.data.setdefault("prefs", {})[name] = value
+            self._save()
+
     def finish_setup(self) -> None:
         with self._lock:
             self.data["setup_done"] = True

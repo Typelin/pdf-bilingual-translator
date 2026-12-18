@@ -13,7 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TOP = "PDF雙語翻譯工具"
-FILES = ["啟動翻譯工具.bat", "關閉翻譯工具.bat", "使用說明.md", "AGPL-3.0.txt"]
+FILES = ["啟動翻譯工具.bat", "關閉翻譯工具.bat", "使用說明.md", "CHANGELOG.md", "AGPL-3.0.txt"]
 SKIP_DIRS = {"__pycache__", ".pytest_cache"}
 SKIP_SUFFIX = {".pyc", ".pyo", ".log", ".tmp"}
 
@@ -36,8 +36,10 @@ def main() -> None:
     with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for path, arc in entries():
             data = path.read_bytes()
-            if path.suffix == ".bat":  # cmd.exe needs CRLF line endings
+            if path.suffix in (".bat", ".ps1"):  # cmd.exe needs CRLF line endings
                 data = data.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+            if path.suffix == ".ps1" and not data.startswith(b"\xef\xbb\xbf"):
+                data = b"\xef\xbb\xbf" + data  # Windows PowerShell 5.1 reads BOM-less UTF-8 as ANSI
             info = zipfile.ZipInfo(arc, date_time=(2026, 12, 17, 0, 0, 0))
             info.compress_type = zipfile.ZIP_DEFLATED
             info.external_attr = 0o644 << 16

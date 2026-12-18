@@ -14,12 +14,12 @@ Windows 10 / 11 x64 · 可攜式 · AGPL-3.0
 
 ## 快速開始
 
-1. 到 [Releases](https://github.com/Typelin/pdf-bilingual-translator/releases/latest) 下載 `pdf-bilingual-translator-v1.0.1-windows.zip`，整包解壓縮到可寫入的資料夾。
+1. 到 [Releases](https://github.com/Typelin/pdf-bilingual-translator/releases/latest) 下載 `pdf-bilingual-translator-v1.1.0-windows.zip`，整包解壓縮到可寫入的資料夾。
 2. 雙擊 **`啟動翻譯工具.bat`**。首次啟動會安裝獨立的 Python 3.12 環境和套件，另下載約 350 MB 的版面模型、字型與相關資源。電腦不必預裝 Python 或 PowerShell 7。
 3. 瀏覽器開啟後，選擇翻譯服務，拖入一份可以選取文字的 PDF。建議先翻兩頁，確認用詞與排版再翻整份。
 4. 用完後按 **設定 → 關閉服務**，或雙擊 **`關閉翻譯工具.bat`**。只關閉網頁分頁，服務仍會在背景執行。
 
-**從舊版升級**：先執行舊資料夾的 `關閉翻譯工具.bat`，把新 ZIP 裡的 `app`、兩個 `.bat` 和說明檔複製蓋過舊資料夾，保留 `data` 和 `runtime`。書庫、設定和金鑰都會沿用，不用重翻，也不會重新下載執行環境。詳見[使用說明](使用說明.md#升級到新版)。
+**更新**：1.1.0 起，有新版時右上角會出現提示，點開看更新內容，按「下載並更新」即可。程式會核對 SHA-256、備份舊版，新版沒起來就自動還原。從 1.0.x 升級請手動一次：先執行舊資料夾的 `關閉翻譯工具.bat`，把新 ZIP 的全部內容複製蓋過舊資料夾，保留 `data` 和 `runtime`。書庫、設定和金鑰都會沿用，不用重翻，也不會重新下載執行環境。詳見[使用說明](使用說明.md#升級到新版)與[更新日誌](CHANGELOG.md)。
 
 **文件內容會送到哪裡？** 書庫、版面分析和 PDF 匯出都在電腦上處理。使用雲端 API 或免費 Google 渠道時，程式會把待翻譯文字送到所選服務。若文件不能外傳，請使用在自己電腦上執行的模型，並先核對服務網址。
 

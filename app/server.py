@@ -22,6 +22,8 @@ os.environ.setdefault("PYTHONUTF8", "1")
 if os.environ.get("PDF_TRANSLATOR_PORTABLE", "1") == "1":
     _home = APP_DIR.parent / "runtime" / "home"
     _home.mkdir(parents=True, exist_ok=True)
+    for _name in ("USERPROFILE", "HOME"):  # the updater hands the real ones to the launcher
+        os.environ.setdefault(f"PDF_TRANSLATOR_ORIG_{_name}", os.environ.get(_name, ""))
     os.environ["USERPROFILE"] = os.environ["HOME"] = str(_home)
 
 # Started hidden by the launcher: there is no console to read, keep the output.
