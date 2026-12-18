@@ -14,10 +14,12 @@ Windows 10 / 11 x64 · 可攜式 · AGPL-3.0
 
 ## 快速開始
 
-1. 到 [Releases](https://github.com/Typelin/pdf-bilingual-translator/releases/latest) 下載 `pdf-bilingual-translator-v1.0.0-windows.zip`，整包解壓縮到可寫入的資料夾。
+1. 到 [Releases](https://github.com/Typelin/pdf-bilingual-translator/releases/latest) 下載 `pdf-bilingual-translator-v1.0.1-windows.zip`，整包解壓縮到可寫入的資料夾。
 2. 雙擊 **`啟動翻譯工具.bat`**。首次啟動會安裝獨立的 Python 3.12 環境和套件，另下載約 350 MB 的版面模型、字型與相關資源。電腦不必預裝 Python 或 PowerShell 7。
 3. 瀏覽器開啟後，選擇翻譯服務，拖入一份可以選取文字的 PDF。建議先翻兩頁，確認用詞與排版再翻整份。
 4. 用完後按 **設定 → 關閉服務**，或雙擊 **`關閉翻譯工具.bat`**。只關閉網頁分頁，服務仍會在背景執行。
+
+**從舊版升級**：先執行舊資料夾的 `關閉翻譯工具.bat`，把新 ZIP 裡的 `app`、兩個 `.bat` 和說明檔複製蓋過舊資料夾，保留 `data` 和 `runtime`。書庫、設定和金鑰都會沿用，不用重翻，也不會重新下載執行環境。詳見[使用說明](使用說明.md#升級到新版)。
 
 **文件內容會送到哪裡？** 書庫、版面分析和 PDF 匯出都在電腦上處理。使用雲端 API 或免費 Google 渠道時，程式會把待翻譯文字送到所選服務。若文件不能外傳，請使用在自己電腦上執行的模型，並先核對服務網址。
 
@@ -106,6 +108,7 @@ Windows 10 / 11 x64 · 可攜式 · AGPL-3.0
 ## 已知限制
 
 - 請使用含文字層的 PDF。純圖片掃描檔需要先做 OCR。
+- 有橫線框和 `1:`、`2:` 行號的演算法虛擬碼會照原樣保留，只翻說明句。內文行內公式的位置偶爾會跟原稿不同，請對照原文。
 - 無框線密集表格、旋轉標註、行內程式碼、公式與引文請對照原文檢查。若翻譯模型省略了某處引用編號，譯文側不會留下錯位點擊區，可切回原文側點擊。
 - 僅提供 PDF 匯出，未提供 Word 匯出或 PDF/A 認證。
 

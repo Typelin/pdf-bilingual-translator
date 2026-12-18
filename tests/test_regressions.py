@@ -577,6 +577,48 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         for acr in ("AES", "XOF", "KEM", "FIPS 203", "SHAKE128", "ML-KEM", "UART0"):
             self.assertTrue(layout_fix._is_keep([(54.0, 100.0, 90.0, 112.0, acr)], acr), acr)
 
+    # FIPS 203 page 26 (Algorithm 9 NTT): rules at 71.3 / 87.8 / 359.0.
+    ALG_LINES = [
+        (77.0, 68.9, 179.5, 86.0, "Algorithm 9 NTT(f)"),
+        (77.4, 90.6, 390.0, 104.0, "Computes the NTT representation f of the given polynomial f in Rq."),
+        (77.4, 108.4, 230.0, 120.0, "Input: array f in Z256."),
+        (77.4, 122.4, 260.0, 134.0, "Output: array f in Z256."),
+        (84.0, 140.0, 160.0, 152.0, "1: f <- f"),
+        (300.0, 140.0, 534.0, 152.0, "> will compute NTT in-place on a copy of input array"),
+        (84.0, 154.0, 130.0, 166.0, "2: i <- 1"),
+        (79.0, 330.0, 140.0, 342.0, "15: return f"),
+        (77.4, 380.0, 534.0, 394.0, "The inverse of the NTT is given by Algorithm 10 below and is also computed."),
+    ]
+    ALG_RULES = [(77.4, 71.3, 534.6), (77.4, 87.8, 534.6), (77.4, 359.0, 534.6)]
+
+    def test_ruled_algorithm_block_is_kept_as_printed(self):
+        import layout_fix
+        box = lambda b, name: (tuple((64, float(v)) for v in b), 0.5, name)
+        boxes = [box((76.4, 72.4, 179.5, 86.3), "title"),
+                 box((75.4, 78.1, 538.4, 360.3), "plain text"),
+                 box((75.4, 78.1, 538.4, 360.3), "table"),
+                 box((76.4, 376.0, 536.0, 396.0), "plain text"),
+                 box((299.5, 728.0, 312.8, 738.4), "abandon")]
+        out = layout_fix.correct(boxes, [], self.ALG_LINES, self.ALG_RULES)
+        got = sorted((b[2], tuple(round(c[1], 1) for c in b[0])) for b in out)
+        self.assertEqual(got, sorted([
+            ("isolate_formula", (77.4, 71.8, 534.6, 87.3)),      # title row
+            ("plain text", (77.4, 88.3, 534.6, 107.9)),          # description is translated
+            ("isolate_formula", (77.4, 108.0, 534.6, 358.5)),    # input/output and steps as printed
+            ("plain text", (76.4, 376.0, 536.0, 396.0)),         # prose below the block untouched
+            ("abandon", (299.5, 728.0, 312.8, 738.4)),
+        ]))
+
+    def test_algorithm_list_without_rules_is_untouched(self):
+        import layout_fix
+        # Table of contents "List of Algorithms": no rules, no numbered steps.
+        lines = [(90.0, 100.0 + 14 * i, 300.0, 112.0 + 14 * i, f"Algorithm {i + 1} ForExample") for i in range(6)]
+        lines += [(530.0, 100.0 + 14 * i, 536.0, 112.0 + 14 * i, str(9 + i)) for i in range(6)]
+        self.assertEqual(layout_fix.algorithm_regions(lines, []), [])
+        # Rules (a table) but no numbered steps between them: not an algorithm.
+        rules = [(77.4, 95.0, 534.6), (77.4, 113.0, 534.6), (77.4, 200.0, 534.6)]
+        self.assertEqual(layout_fix.algorithm_regions(lines, rules), [])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

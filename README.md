@@ -14,10 +14,12 @@ Windows 10 / 11 x64 · Portable · AGPL-3.0
 
 ## Quick start
 
-1. Download `pdf-bilingual-translator-v1.0.0-windows.zip` from [Releases](https://github.com/Typelin/pdf-bilingual-translator/releases/latest) and extract the entire archive to a writable folder.
+1. Download `pdf-bilingual-translator-v1.0.1-windows.zip` from [Releases](https://github.com/Typelin/pdf-bilingual-translator/releases/latest) and extract the entire archive to a writable folder.
 2. Double-click **`啟動翻譯工具.bat`**. The first launch installs a private Python 3.12 environment and downloads the layout model, fonts and supporting assets. The assets alone are about 350 MB. You do not need Python or PowerShell 7 installed.
 3. Choose a translation service in the browser. Drop in a PDF with selectable text. Try two pages first to check terminology and layout before translating a long paper.
 4. When finished, use **設定 → 關閉服務** or **`關閉翻譯工具.bat`**. Closing the browser tab leaves the service running.
+
+**Upgrading.** Run `關閉翻譯工具.bat` in the old folder, then copy `app`, both `.bat` files and the guides from the new ZIP over it. Keep `data` and `runtime`. The library, settings and API keys carry over, nothing needs to be translated again, and the runtime is not downloaded again.
 
 **Where your text goes.** Your library, layout processing and PDF export stay on the PC. A remote provider receives text for translation, including through the free Google option. For private material, use a model running locally and check the endpoint before translating.
 
@@ -106,6 +108,7 @@ Beyond academic papers, the translator handles structured hardware datasheets as
 ## Known limits
 
 - Use PDFs with a text layer. Image-only scans need OCR first.
+- Ruled pseudocode blocks with numbered steps (`1:`, `2:`) are kept as printed; only their description line is translated. Inline equations in body text can still shift from their original position.
 - Check dense borderless tables, rotated labels, inline code, equations and citations against the original. If a model omits a citation marker during translation, no misaligned hotspot is placed on the translated side.
 - Export produces PDFs. There is no Word export or PDF/A certification.
 

@@ -341,6 +341,71 @@ def row_list_cells(lines, box, prose_words=2.0, known=None):
     return out
 
 
+# ------------------------------------------------------- algorithm boxes --
+# Pseudocode ("Algorithm 9 NTT(f)" between horizontal rules, numbered steps
+# "1:", "2:", ...) is usually boxed by the layout model as plain text or a
+# table. The engine then joins the steps into one paragraph, translates it and
+# reflows it, which destroys line numbers and indentation. A ruled algorithm
+# block is printed as it is; only its one-line description is translated.
+
+ALG_TITLE = re.compile(r"^Algorithm\s+\d+\b")
+ALG_STEP = re.compile(r"^\d{1,3}:(?:\s|$)")
+ALG_IO = re.compile(r"^(?:\w+\s+){0,2}(?:inputs?|outputs?|require|ensure|parameters?)\s*:", re.I)
+RULE_MIN_WIDTH = 100.0
+
+
+def page_rules(page):
+    """Horizontal rules of a pymupdf page as (x0, y, x1), sorted by y."""
+    out = []
+    for d in page.get_drawings():
+        for item in d["items"]:
+            if item[0] == "l":
+                a, b = item[1], item[2]
+                if abs(a.y - b.y) < 0.6 and abs(a.x - b.x) > RULE_MIN_WIDTH:
+                    out.append((min(a.x, b.x), (a.y + b.y) / 2, max(a.x, b.x)))
+            elif item[0] == "re":
+                r = item[1]
+                if r.height < 2.5 and r.width > RULE_MIN_WIDTH:
+                    out.append((r.x0, (r.y0 + r.y1) / 2, r.x1))
+    return sorted(out, key=lambda r: r[1])
+
+
+def algorithm_regions(lines, rules):
+    """Ruled pseudocode blocks as [{"box": region, "boxes": [(box, keep)]}].
+
+    A block is a title line "Algorithm N ..." with a rule just above it, a rule
+    closing the title row and a third rule of the same width below the body,
+    and at least two numbered steps between the last two rules.
+    """
+    regions = []
+    for t in (l for l in lines if ALG_TITLE.match(l[4])):
+        if any(_inside(t, r["box"]) for r in regions):
+            continue
+        cy = (t[1] + t[3]) / 2
+        above = [r for r in rules if t[1] - 8 <= r[1] <= cy and r[0] <= t[0] + 4 and r[2] >= t[2] - 1]
+        if not above:
+            continue
+        top = max(above, key=lambda r: r[1])
+        same = [r for r in rules if r[1] > cy and abs(r[0] - top[0]) <= 3 and abs(r[2] - top[2]) <= 3]
+        if len(same) < 2 or same[0][1] > t[3] + 10:
+            continue
+        mid, bot = same[0], same[1]
+        x0, x1 = top[0], top[2]
+        body = [l for l in lines if mid[1] < (l[1] + l[3]) / 2 < bot[1] and l[0] >= x0 - 4 and l[2] <= x1 + 4]
+        if sum(bool(ALG_STEP.match(l[4])) for l in body) < 2:
+            continue
+        code_top = min(l[1] for l in body if ALG_STEP.match(l[4]) or ALG_IO.match(l[4]))
+        desc = " ".join(l[4] for l in body if l[3] <= code_top + 1)
+        boxes = [((x0, top[1] + 0.5, x1, mid[1] - 0.5), True)]
+        if len(re.findall(r"[A-Za-z]{3,}", desc)) >= 3:
+            boxes.append(((x0, mid[1] + 0.5, x1, code_top - 0.5), False))
+            boxes.append(((x0, code_top - 0.4, x1, bot[1] - 0.5), True))
+        else:
+            boxes.append(((x0, mid[1] + 0.5, x1, bot[1] - 0.5), True))
+        regions.append({"box": (x0, top[1], x1, bot[1]), "boxes": boxes})
+    return regions
+
+
 def _area(b):
     return max(0.0, b[2] - b[0]) * max(0.0, b[3] - b[1])
 
@@ -351,10 +416,21 @@ def _covered(inner, outer):
     return w > 0 and h > 0 and w * h >= 0.6 * _area(inner)
 
 
-def correct(boxes, blocks, lines=None):
+def correct(boxes, blocks, lines=None, rules=None):
     """boxes: engine layout list of ((tag, x0), (tag, y0), (tag, x1), (tag, y1)), score, name."""
     rect = lambda item: [c[1] for c in item[0]]
     as_box = lambda b, name="plain text": (tuple((64, float(v)) for v in b), TEXT_SCORE, name)
+    algorithms = algorithm_regions(lines, rules) if lines and rules else []
+    if algorithms:
+        regions = [a["box"] for a in algorithms]
+        boxes = [b for b in boxes if b[2] == "abandon"
+                 or not any(_covered(rect(b), r) or _inside(rect(b), r, 0.0) for r in regions)]
+    out = _correct_lists(boxes, blocks, lines, rect, as_box)
+    return out + [as_box(b, "isolate_formula" if keep else "plain text")
+                  for a in algorithms for b, keep in a["boxes"]]
+
+
+def _correct_lists(boxes, blocks, lines, rect, as_box):
     done, replaced, kinds, toc_bands = [], {}, [], []
     order = sorted(range(len(boxes)), key=lambda i: -_area(rect(boxes[i])))
     for second in (False, True):
@@ -442,7 +518,7 @@ def patch() -> None:
                 f.write(json.dumps({"page": page.page_number, "boxes": [[[c[1] for c in b[0]], b[1], b[2]] for b in boxes]}) + "\n")
         try:
             src = pdf[page.page_number]
-            boxes = correct(boxes, src.get_text("blocks"), page_lines(src))
+            boxes = correct(boxes, src.get_text("blocks"), page_lines(src), page_rules(src))
         except Exception:  # never fail a page over a layout hint
             pass
         return index, mediabox, boxes

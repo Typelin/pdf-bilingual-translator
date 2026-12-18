@@ -37,7 +37,7 @@ from search import SearchService
 from lan import COOKIE, COOKIE_MAX_AGE, LanAccess, is_loopback
 
 APP_ID = "pdf-bilingual-translator"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.1"
 APP_DIR = Path(__file__).resolve().parent
 ROOT_DIR = APP_DIR.parent
 DATA_DIR = Path(os.environ.get("PDF_TRANSLATOR_DATA") or ROOT_DIR / "data")
