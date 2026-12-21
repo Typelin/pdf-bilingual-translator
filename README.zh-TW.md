@@ -17,19 +17,35 @@ Windows 10 / 11 x64 · 可攜式 · AGPL-3.0 · [v1.1.0](https://github.com/Type
 <a id="繁中實翻範例"></a>
 ## 繁中實翻範例
 
-下面是實際翻譯 PDF 的高清局部，不是 UI 假文字。刻意挑出最容易在 PDF 流程中跑掉的內容：演算法框、程式碼縮排、行內公式、上下標、展示公式，以及表格欄位。**R17 是通往 v1.1.0 的開發驗收輪次；這些圖證明當時的實際輸出，不宣稱所有歷史 PDF 都在正式版發布後重新翻過。** 點合圖或任一局部可看原尺寸。
+左邊是英文原文，右邊是標楷體繁中譯文。這四張圖沿用既有譯文，以 v1.1.0 重發版的排版修正重新匯出。點圖可看寬 3,840 像素的原圖。
 
-[![繁中實翻展示：演算法、Python、公式與結果表格](docs/screenshots/translation-showcase.png)](docs/screenshots/translation-showcase.png)
+**已安裝首批 v1.1.0？** 同版重發不會觸發更新提示。請先關閉程式，下載新版 ZIP，解壓後覆蓋原資料夾內的程式檔，保留 `data` 與 `runtime`。重新開啟文件即可更新排版，無須重新翻譯。
 
-| 實際輸出 | 可以看什麼 |
-| --- | --- |
-| [![Algorithm 9、10 演算法框](docs/screenshots/examples/algorithms-9-10.png)](docs/screenshots/examples/algorithms-9-10.png) | **FIPS 203，第 26 頁：** 演算法框保留程式碼感；行號、巢狀迴圈、箭頭、帽號與下標維持對齊，框外說明句則翻成繁中。 |
-| [![Python 類別與縮排](docs/screenshots/examples/python.png)](docs/screenshots/examples/python.png) | **Prwatech Python 速查表，第 2 頁：** `class`、`def`、`return`、空行，以及 4／8 格縮排在兩側都仍是可選取的程式碼。 |
-| [![行內公式](docs/screenshots/examples/inline-math.png)](docs/screenshots/examples/inline-math.png) | **FIPS 203：** 行內的 `NTT`、`NTT⁻¹`、帽號與公式編號，會跟著繁中文句保持正確位置。 |
-| [![展示公式](docs/screenshots/examples/equations.png)](docs/screenshots/examples/equations.png) | **主成分迴歸，第 3 頁：** 粗體向量、轉置、分數線與公式編號保留，周圍說明翻成繁中。 |
-| [![翻譯後的結果表格](docs/screenshots/examples/results.png)](docs/screenshots/examples/results.png) | **技術論文，第 6 頁：** 表頭、排名、小數值與粗體最佳分數仍各在自己的欄位。 |
+### 程式碼與縮排
 
-來源文件：[NIST FIPS 203](https://csrc.nist.gov/pubs/fips/203/final)、[Prwatech Python Cheat Sheet](https://prwatech.in/wp-content/uploads/2026/10/prwatech-python-cheat-sheet.pdf)、[A Note on the Variance in Principal Component Regression](https://arxiv.org/abs/2301.01543)、[ax03 技術論文](https://arxiv.org/abs/2612.18528)，以及含原始 URL 與檔案指紋的 [R17 驗收量測資料](docs/screenshots/acceptance/measurements.json)。
+[![FIPS 203 演算法 9、10 程式碼左右對照](docs/screenshots/examples/code-side-by-side.png)](docs/screenshots/examples/code-side-by-side.png)
+
+**FIPS 203，PDF 第 35 頁（印刷第 26 頁）：** 演算法 9、10 的 29 個行號與巢狀縮排左右對齊，開頭的說明句翻成繁中。
+
+### 多行數學
+
+[![多行數學左右對照：殘差平方和、估計量與公式編號](docs/screenshots/examples/math-multiline-side-by-side.png)](docs/screenshots/examples/math-multiline-side-by-side.png)
+
+**主成分迴歸，第 3 頁：** 多行公式保留向量、轉置、分數線與公式編號，周圍說明翻成繁中。
+
+### 文內數學
+
+[![文內數學左右對照：NTT、帽號、上下標與繁中文句](docs/screenshots/examples/math-inline-side-by-side.png)](docs/screenshots/examples/math-inline-side-by-side.png)
+
+**FIPS 203，PDF 第 18 頁：** 文內的 `NTT`、`NTT⁻¹`、帽號、上下標與公式編號維持在句子正確位置；標題中的 `NTT` 保持黑色，正文引用仍是藍色。
+
+### 表格
+
+[![技術表格左右對照：欄位、排名、數字與繁中表頭](docs/screenshots/examples/table-side-by-side.png)](docs/screenshots/examples/table-side-by-side.png)
+
+**技術論文，第 6 頁：** 表 IV 橫跨兩欄，表 V、VI 各占一欄。中文表題分別對準各自的表格中央。
+
+來源：[NIST FIPS 203](https://csrc.nist.gov/pubs/fips/203/final)、[A Note on the Variance in Principal Component Regression](https://arxiv.org/abs/2301.01543)、[技術論文表 IV–VI](https://arxiv.org/abs/2612.18528)。另見 [R17 驗收量測資料](docs/screenshots/acceptance/measurements.json)。
 
 ## 從 v1.0.0 到 v1.1.0：程式碼、公式、表格與引用的前後對照
 

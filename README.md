@@ -17,19 +17,35 @@ Windows 10 / 11 x64 · Portable · AGPL-3.0 · [v1.1.0](https://github.com/Typel
 <a id="real-zh-tw-samples"></a>
 ## Real zh-TW translation samples
 
-Here are larger crops from real translated PDFs, rather than UI mock text. They show the parts that are easiest to lose in a PDF workflow: algorithm frames, indentation, inline math, superscripts, equations, and table columns. **R17 was the development replay that led to v1.1.0; these images are evidence from those actual outputs, not claims that every historical PDF was translated again after release.** Open the collage or any crop at full size.
+English is on the left and Traditional Chinese in DFKai-SB is on the right. These examples use existing translations re-rendered with the layout fixes in the v1.1.0 reissue. Click any image to view it at 3,840 pixels wide.
 
-[![Traditional Chinese translation showcase: algorithms, Python, equations and a results table](docs/screenshots/translation-showcase.png)](docs/screenshots/translation-showcase.png)
+**Already using the first v1.1.0 build?** The updater only offers newer versions. Close the app and extract the replacement ZIP over your installation, keeping `data` and `runtime`. Reopen the document to refresh the layout without translating it again.
 
-| Real output | What to look at |
-| --- | --- |
-| [![Algorithms 9 and 10](docs/screenshots/examples/algorithms-9-10.png)](docs/screenshots/examples/algorithms-9-10.png) | **FIPS 203, p. 26:** algorithm frames remain code-like; line numbers, nested loops, arrows, hats and subscripts stay aligned while the explanatory sentences become Traditional Chinese. |
-| [![Python class and indentation](docs/screenshots/examples/python.png)](docs/screenshots/examples/python.png) | **Prwatech Python Cheat Sheet, p. 2:** `class`, `def`, `return`, blank lines and 4/8-space indentation remain selectable code on both sides. |
-| [![Inline formulas](docs/screenshots/examples/inline-math.png)](docs/screenshots/examples/inline-math.png) | **FIPS 203:** inline `NTT`, `NTT⁻¹`, hats and equation references stay attached to the surrounding Chinese sentence. |
-| [![Displayed equations](docs/screenshots/examples/equations.png)](docs/screenshots/examples/equations.png) | **Principal-component regression, p. 3:** displayed equations keep bold vectors, transposes, fractions and equation numbers while the surrounding prose is translated. |
-| [![Translated results table](docs/screenshots/examples/results.png)](docs/screenshots/examples/results.png) | **Technical paper, p. 6:** table headers, ranks, decimal values and bold best scores remain in separate columns. |
+### Code and indentation
 
-Source documents: [NIST FIPS 203](https://csrc.nist.gov/pubs/fips/203/final), [Prwatech Python Cheat Sheet](https://prwatech.in/wp-content/uploads/2026/10/prwatech-python-cheat-sheet.pdf), [A Note on the Variance in Principal Component Regression](https://arxiv.org/abs/2301.01543), [the ax03 technical paper](https://arxiv.org/abs/2612.18528), and the [R17 acceptance measurements with source URLs and hashes](docs/screenshots/acceptance/measurements.json).
+[![FIPS 203 Algorithm 9 and 10 code side by side](docs/screenshots/examples/code-side-by-side.png)](docs/screenshots/examples/code-side-by-side.png)
+
+**FIPS 203, PDF page 35 (printed page 26):** Algorithms 9 and 10 retain all 29 line numbers and their nested indentation. The introductory sentences are translated.
+
+### Displayed mathematics
+
+[![Displayed mathematics side by side: residual sums, estimators and equation numbers](docs/screenshots/examples/math-multiline-side-by-side.png)](docs/screenshots/examples/math-multiline-side-by-side.png)
+
+**Principal-component regression, p. 3:** multi-line equations keep vectors, transposes, fractions and equation numbers while the prose is translated.
+
+### Inline mathematics
+
+[![Inline mathematics side by side: NTT, hats, subscripts and surrounding prose](docs/screenshots/examples/math-inline-side-by-side.png)](docs/screenshots/examples/math-inline-side-by-side.png)
+
+**FIPS 203, PDF page 18:** inline `NTT`, `NTT⁻¹`, hats, subscripts and equation references stay attached to the surrounding sentence; the heading `NTT` remains black while body links remain blue.
+
+### Tables
+
+[![Translated technical table side by side: columns, ranks, numbers and headers](docs/screenshots/examples/table-side-by-side.png)](docs/screenshots/examples/table-side-by-side.png)
+
+**Technical paper, p. 6:** the translated captions are centered over their own tables: Table IV spans the page, while Tables V and VI each occupy one column.
+
+Sources: [NIST FIPS 203](https://csrc.nist.gov/pubs/fips/203/final), [A Note on the Variance in Principal Component Regression](https://arxiv.org/abs/2301.01543), [technical paper, Tables IV–VI](https://arxiv.org/abs/2612.18528). See also [R17 acceptance measurements](docs/screenshots/acceptance/measurements.json).
 
 ## From v1.0.0 to v1.1.0: code, equations, tables and citations
 

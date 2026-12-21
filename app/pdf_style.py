@@ -23,7 +23,7 @@ FONTS = {
     "ming": ("新細明體", "mingliu.ttc", 1),
 }
 FONT_DIR = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts"
-LAYOUT_VERSION = 9
+LAYOUT_VERSION = 11
 # Earlier builds offered YaHei, whose glyph shapes follow mainland standards.
 ALIASES = {"yahei": "jhenghei"}
 
@@ -252,11 +252,58 @@ def _is_bold_line(spans):
     return True
 
 
+def _lead_stop(spans):
+    """A run-in heading must end at a bold delimiter before regular prose."""
+    if not _is_bold_span(spans[0]):
+        return None
+    for i, span in enumerate(spans[1:], 1):
+        if not _is_bold_span(span):
+            prefix = ''.join(s['text'] for s in spans[:i]).strip()
+            if re.fullmatch(r'[^.:。：「」!?]{2,100}[.:。：]', prefix) and span['text'].strip()[:1].isalpha():
+                return '。' if prefix[-1] in '.。' else '：'
+            break
+    return None
+
+
+def _lead_rect(chars, stop):
+    # Use the translated delimiter's actual origin, not the English width.
+    text = ''.join(c['c'] for c in chars)
+    match = re.match(r'[\u3400-\u9fff\uf900-\ufaff]{2,32}' + stop + r'(?=\s*\S)', text)
+    if match:
+        x, y = chars[0]['origin']
+        end, baseline = chars[match.end()-1]['origin']
+        if end > x and abs(baseline-y) < 1:
+            return fitz.Rect(x-.01, y-1, end+.01, y+1)
+
+
+def _black_heading_tokens(spans, target):
+    """An old translation can inherit the colour of a body link in a heading."""
+    if any(s['color'] != 0 for s in spans):
+        return
+    source = ' '.join(s['text'].strip() for s in spans)
+    number = re.match(r'\d+(?:\.\d+)+(?=\s)', source)
+    if not number or not re.match(re.escape(number[0]) + r'(?![\d.])', ''.join(s['text'] for s in target)):
+        return
+    terms = set(re.findall(r'\b[A-Z][A-Z0-9]{1,}\b', source))
+    for s in target:
+        if s['color'] == 0x0000ff and s['text'].strip() in terms:
+            for c in s['chars']:
+                if not c['c'].isspace():
+                    yield c['origin']
+
+
 def emphasis(source, page, rows):
-    """Recover whole-line emphasis only for closely aligned text, never guess word translations."""
-    bold, rules = [], {}
-    candidates = [line for line in lines(page) if any(
-        any(cjk(ord(ch)) for ch in s["text"]) for s in line["spans"])]
+    """Match whole lines and explicitly delimited lead-ins on a unique baseline."""
+    bold, rules, black = [], {}, set()
+    candidates = []
+    for block in page.get_text('rawdict', flags=0)['blocks']:
+        for line in block.get('lines', []):
+            if line['dir'] != (1.0, 0.0):
+                continue
+            for s in line['spans']:
+                s['text'] = ''.join(c['c'] for c in s['chars'])
+            if any(cjk(ord(ch)) for s in line['spans'] for ch in s['text']):
+                candidates.append(line)
     src_lines = list(lines(source, fitz.TEXT_COLLECT_STYLES))
     for line in src_lines:
         spans = [s for s in line["spans"] if s["text"].strip()]
@@ -264,7 +311,8 @@ def emphasis(source, page, rows):
             continue
         heavy = _is_bold_line(spans)
         under = all(s["char_flags"] & 2 for s in spans)
-        if not (heavy or under):
+        lead = None if heavy else _lead_stop(spans)
+        if not (heavy or under or lead):
             continue
         size = max(s["size"] for s in spans)
         x, y = spans[0]["origin"]
@@ -278,6 +326,11 @@ def emphasis(source, page, rows):
         target = near[0]
         if heavy:
             bold.append(fitz.Rect(target["bbox"]))
+            black.update(_black_heading_tokens(spans, target['spans']))
+        elif lead and abs(target['bbox'][0] - x) < size * .5:
+            rect = _lead_rect([c for s in target['spans'] for c in s['chars']], lead)
+            if rect:
+                bold.append(rect)
         if under:
             # Match an existing underline by both endpoints and baseline.
             # Table borders, unrelated rules, and unmatched vectors stay intact.
@@ -291,7 +344,65 @@ def emphasis(source, page, rows):
                     baseline = y0 - row_offset(rows, a, page.rect.height-y0) + size * .18
                     rules[(round(box.x0, 1), round(page.rect.height - box.y0, 1), round(box.x1, 1))] = (
                         f"{a:.3f} {page.rect.height-baseline:.3f} m {end:.3f} {page.rect.height-baseline:.3f} l S".encode())
-    return bold, rules
+    return bold, rules, black
+
+
+_TABLE_LABEL = re.compile(r"(?:table|tab\.)\s*([IVXLCDM]+|\d+)[.:]?", re.I)
+_TABLE_TITLE = re.compile(r"表\s*([IVXLCDM]+|\d+)(?![A-Za-z0-9])\s*[:：.]?\s*\S", re.I)
+
+
+def _table_caption_shifts(source, page, src_lines, target_lines):
+    """Anchor a merged translation to the last line of a centered table caption."""
+    def text(line):
+        return ''.join(s['text'] for s in line['spans']).strip()
+
+    labels = [(m[1].upper(), line) for line in src_lines if (m := _TABLE_LABEL.fullmatch(text(line)))]
+    if not labels:
+        return []
+    import table_cells
+    tables = table_cells.infer_tables(source)
+    shifts = []
+    for number, label in labels:
+        x0, top, x1, bottom = label['bbox']
+        size = max(s['size'] for s in label['spans'])
+        cx = (x0 + x1) / 2
+        matches = [t for t in tables if abs((t.x0 + t.x1) / 2 - cx) < .4 * size
+                   and 0 < t.y0 - bottom < 5 * size]
+        if len(matches) != 1:
+            continue
+        table = matches[0]
+        # A caption may extend beyond a narrow table, but every original line
+        # must share its axis. Ignore the adjacent column, even on the same row.
+        band = [l['bbox'] for l in src_lines if bottom < l['bbox'][3] < table.y0
+                and l['bbox'][0] < table.x1 and l['bbox'][2] > table.x0]
+        if not band or any(abs((a + b) / 2 - cx) > .5 * size for a, _, b, _ in band):
+            continue
+        end = max(r[3] for r in band)
+        if table.y0 - end > 2 * size:
+            continue
+        # Only move a single, unambiguous line with the same serial, never
+        # wrapped text, a second caption, or a reference below the table.
+        # CJK ascenders can extend above the first rule even when the header
+        # baseline is inside the table. Classify the line by its baseline.
+        nearby = [l for l in target_lines if top - size < l['spans'][0]['origin'][1] < table.y0
+                  and l['bbox'][0] < table.x1 and l['bbox'][2] > table.x0]
+        if len(nearby) != 1:
+            continue
+        line = nearby[0]
+        serial = _TABLE_TITLE.match(text(line))
+        a, y, b, z = line['bbox']
+        if (not serial or serial[1].upper() != number or z >= table.y0
+                or b - a > table.x1 - table.x0 or end - top < z - y - size * .5):
+            continue
+        dx = (table.x0 + table.x1 - a - b) / 2
+        dy = z - end  # PDF y increases upwards.
+        if abs(dx) < .5 and abs(dy) < .5:
+            continue
+        region = fitz.Rect(min(a, a + dx), min(y, y - dy), max(b, b + dx), max(z, end))
+        if any(l is not line and region.intersects(l['bbox']) for l in target_lines):
+            continue
+        shifts.append((a - .1, page.rect.height - z - .1, b + .1, page.rect.height - y + .1, dx, dy))
+    return shifts
 
 
 def centered_shifts(source, page):
@@ -308,8 +419,9 @@ def centered_shifts(source, page):
     rights = sorted(l["bbox"][2] for l in src_lines)
     left_margin = lefts[min(len(lefts) - 1, max(0, int(len(lefts) * 0.1)))]
     right_margin = rights[max(0, int(len(rights) * 0.9) - 1)]
-    tr_lines = [l for l in lines(page) if any(any(cjk(ord(ch)) for ch in s["text"]) for s in l["spans"])]
-    shifts = []
+    target_lines = list(lines(page))
+    shifts = _table_caption_shifts(source, page, src_lines, target_lines)
+    tr_lines = [l for l in target_lines if any(any(cjk(ord(ch)) for ch in s["text"]) for s in l["spans"])]
     used = set()
 
     def alone_on_row(target, pool):
@@ -350,7 +462,7 @@ def centered_shifts(source, page):
             continue
         for i in band:
             tl = tr_lines[i]
-            if not alone_on_row(tl, tr_lines):
+            if not alone_on_row(tl, tr_lines) or _TABLE_TITLE.match(''.join(s['text'] for s in tl['spans']).strip()):
                 continue
             tx0, ty0, tx1, ty1 = tl["bbox"]
             tcx = (tx0 + tx1) / 2.0
@@ -360,7 +472,7 @@ def centered_shifts(source, page):
             if tx0 + dx < max(24.0, g["x0"] - 20.0) or tx1 + dx > min(pw - 24.0, g["x1"] + 20.0):
                 continue
             # Convert top-down bbox to PDF bottom-up coordinates with small vertical margin.
-            shifts.append((tx0 - 4.0, ph - ty1 - 4.0, tx1 + 4.0, ph - ty0 + 4.0, dx))
+            shifts.append((tx0 - 4.0, ph - ty1 - 4.0, tx1 + 4.0, ph - ty0 + 4.0, dx, 0))
             used.add(i)
     return shifts
 
@@ -488,11 +600,22 @@ def squeezed_terms(source, page):
     return moves
 
 
+def _trace_match(index, x, y):
+    # PDF operands and MuPDF float32 traces can straddle a rounding boundary.
+    # Never choose between overlapping glyphs by insertion order.
+    a, b = round(x, 1), round(y, 1)
+    xs = (a,) if abs(x - a) < .049 else (a, round(a + (.1 if x > a else -.1), 1))
+    ys = (b,) if abs(y - b) < .049 else (b, round(b + (.1 if y > b else -.1), 1))
+    matches = [value for i in xs for j in ys for u, v, value in index.get((i, j), ())
+               if abs(u - x) <= .001 and abs(v - y) <= .001]
+    return matches[0] if len(matches) == 1 else None
+
+
 def restyle(source, page, faces, stats):
     if page.rotation or page.rect != source.rect:
         return
     rows = label_rows(source, page)
-    heavy, rules = emphasis(source, page, rows)
+    heavy, rules, black = emphasis(source, page, rows)
     moves = squeezed_terms(source, page)
     centered = centered_shifts(source, page)
     if not faces and not (heavy or rules or rows or moves or centered):
@@ -502,16 +625,18 @@ def restyle(source, page, faces, stats):
         if not span["font"].startswith(("Source Han", "LXGW")):
             continue
         for code, gid, (x, y), _ in span["chars"]:
-            glyphs[(round(x, 1), round(page.rect.height - y, 1))] = (code, bool(span["flags"] & 16))
+            value = (code, bool(span["flags"] & 16), (x, y) in black)
+            bottom = page.rect.height - y
+            glyphs.setdefault((round(x, 1), round(bottom, 1)), []).append((x, bottom, value))
     used = set()
     centers = source_centers(page) if faces else {}
 
     def collect(m):
         x, y = float(m["x"]), float(m["y"])
-        match = glyphs.get((round(x, 1), round(y, 1)))
+        match = _trace_match(glyphs, x, y)
         if not match:
             return None
-        code, was_bold = match
+        code, was_bold, restore_black = match
         bold = was_bold or any((x, page.rect.height - y) in rect for rect in heavy)
         key = "ZhHeavy" if bold and "ZhHeavy" in faces else "ZhBody"
         ch = None
@@ -525,11 +650,15 @@ def restyle(source, page, faces, stats):
         move = moves.get((round(x, 1), round(y, 1)))
         if move:
             stats["term_glyphs"] += 1
-        if not ch and not delta and not move and not (bold and not was_bold):
+        if not ch and not delta and not move and not (bold and not was_bold) and not restore_black:
             return None
+        state = m['state']
+        if restore_black:
+            state += b' 0 g 0 G '
+            stats['heading_ink'] = stats.get('heading_ink', 0) + 1
         if bold:
             stats["bold"] += 1
-        return (m["state"], m["font"], float(m["size"]), y, key if ch else None,
+        return (state, m["font"], float(m["size"]), y, key if ch else None,
                 bold and (key != "ZhHeavy" if ch else not was_bold), delta, move), ch
 
     def typeset(run, style):
@@ -596,18 +725,11 @@ def restyle(source, page, faces, stats):
         return m[0]
 
     def shift_centered(m):
-        if m.group(2) is not None:
-            px, py = float(m.group(3)), float(m.group(4))
-            for x0, y0, x1, y1, dx in centered:
-                if x0 <= px <= x1 and y0 <= py <= y1:
-                    stats["centered"] = stats.get("centered", 0) + 1
-                    return m.group(1) + m.group(2) + f"{px + dx:.5f} {py:.5f}".encode() + m.group(5)
-            return m.group(0)
-        px, py = float(m.group(6)), float(m.group(7))
-        for x0, y0, x1, y1, dx in centered:
+        px, py = float(m[3] or m[6]), float(m[4] or m[7])
+        for x0, y0, x1, y1, dx, dy in centered:
             if x0 <= px <= x1 and y0 <= py <= y1:
                 stats["centered"] = stats.get("centered", 0) + 1
-                return m.group(1) + f"{px + dx:.5f} {py:.5f}".encode() + m.group(8)
+                return m[1] + (m[2] or b'') + f"{px + dx:.5f} {py + dy:.5f}".encode() + (m[5] or m[8])
         return m.group(0)
 
     for ref in page.get_contents():
@@ -1803,7 +1925,7 @@ def render(original, translated, output, choice, pages, dual=True):
             for i in selected:
                 code_spaces.restore(src[i], doc[i])
             boxes = restore_navigation(src, doc, selected=set(selected))
-        elif not any(stats[k] for k in ("glyphs", "bold", "underlines", "row_glyphs", "term_glyphs", "centered", "unicode_maps")):
+        elif not any(stats.get(k) for k in ("glyphs", "bold", "underlines", "row_glyphs", "term_glyphs", "centered", "unicode_maps", "heading_ink")):
             return stats
         doc.save(output / "translated.pdf", garbage=3, deflate=True)
         if dual:

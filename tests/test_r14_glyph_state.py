@@ -9,6 +9,36 @@ import pdf_style
 
 
 class GlyphStateRegexTests(unittest.TestCase):
+    def test_trace_match_accepts_float_rounding_only_with_unique_close_glyph(self):
+        index = {(77.3, 308.0): [(77.278388977, 307.950012207, (0x7d20, False, False))]}
+        self.assertEqual(pdf_style._trace_match(index, 77.27839, 307.95)[0], 0x7d20)
+        self.assertIsNone(pdf_style._trace_match(index, 77.28, 307.95))
+        index[77.3, 307.9] = [(77.2788, 307.9499, (0x7d21, False, False))]
+        self.assertIsNone(pdf_style._trace_match(index, 77.27839, 307.95))
+        self.assertEqual(pdf_style._trace_match({(395.5, 494.0): [(395.450012, 493.96949, 42)]},
+                                                395.45, 493.96949), 42)
+
+    def test_bold_lead_stops_before_the_following_prose(self):
+        src = [dict(text='Sampling', flags=16), dict(text='distribution.', flags=16),
+               dict(text='The rest', flags=0)]
+        stop = pdf_style._lead_stop(src)
+        self.assertEqual(stop, '。')
+        chars = [dict(c=c, origin=(10*i, 20)) for i, c in enumerate('分布取樣。正文')]
+        rect = pdf_style._lead_rect(chars, stop)
+        self.assertIn((40, 20), rect)
+        self.assertNotIn((50, 20), rect)
+        self.assertIsNone(pdf_style._lead_rect(chars, '：'))
+        self.assertIsNone(pdf_style._lead_stop([src[0], src[-1]]))
+
+    def test_black_heading_requires_same_number_term_and_source_colour(self):
+        src = [dict(text='2.4.5 Arithmetic with NTT', color=0)]
+        token = dict(text='NTT', color=255,
+                     chars=[dict(c=c, origin=(i, 10)) for i, c in enumerate('NTT')])
+        target = [dict(text='2.4.5 運算', color=0), token]
+        self.assertEqual(list(pdf_style._black_heading_tokens(src, target)), [(0, 10), (1, 10), (2, 10)])
+        for text, color in [('2.4.5 Arithmetic with NTT', 255), ('2.4.50 NTT', 0), ('2.4.5 FFT', 0)]:
+            self.assertFalse(list(pdf_style._black_heading_tokens([dict(text=text, color=color)], target)))
+
     def test_pdf_style_matches_real_world_graphics_states(self):
         samples = [
             b"q /RelativeColorimetric ri 1 i 0 0 0 rg 0 0 0 RG BT/SourceHanSerifTW-Regular.ttf 14 Tf 212.971 739.864 TD (.J)Tj ET Q",
