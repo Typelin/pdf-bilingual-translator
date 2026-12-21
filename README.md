@@ -2,24 +2,40 @@
 
 # PDF Bilingual Translator｜PDF 雙語翻譯工具
 
-**Read papers and technical PDFs side by side.** Search both languages, follow citations and export the original and translation in one PDF.<br>**開源 PDF 雙語閱讀器**：並排閱讀論文與技術文件，搜尋原文和譯文、點選引用，匯出雙語 PDF。
+**A lightweight, portable PDF translator that connects to your API.** Read papers and technical documents in parallel with their Traditional Chinese translation. Search both languages, follow citations, copy code, or connect your own model API or local LM Studio/Ollama server.<br>**輕巧可攜、可接入 API 的開源 PDF 雙語翻譯工具**：把論文與技術文件變成可搜尋、可點引用、可複製程式碼的原文／繁中對照閱讀體驗；也支援本機模型與免金鑰 Google 渠道。
 
 **[Download for Windows](https://github.com/Typelin/pdf-bilingual-translator/releases/latest)** · [繁體中文](README.zh-TW.md) · [User guide (中文)](使用說明.md) · [License](LICENSE)
 
-Windows 10 / 11 x64 · Portable · AGPL-3.0 · [v1.1.0](https://github.com/Typelin/pdf-bilingual-translator/releases/tag/v1.1.0)
+Windows 10 / 11 x64 · Portable 7.1 MB download* · AGPL-3.0 · [v1.1.1](https://github.com/Typelin/pdf-bilingual-translator/releases/tag/v1.1.1)
 
 **Now: Traditional Chinese (Taiwan, zh-TW).** Planned: choose the target language.<br>**目前譯為臺灣繁體中文（zh-TW）**，未來計畫支援自行指定目標語言。
+
+<sub>*First launch downloads a private runtime and about 350 MB of layout models, fonts and supporting assets into the app folder. The installed folder is about 1.5 GB; no separate Python install is required.</sub>
 
 </div>
 
 ![A technical paper and its Traditional Chinese translation in the dark, side-by-side reader](docs/screenshots/reader-side-by-side-dark.png)
+
+## Beyond the engine: making PDFs readable, searchable and usable
+
+This project builds on PDFMathTranslate-next / BabelDOC for document layout analysis and translation; **the engine's output is the starting point, not the finished reading experience**. Formulas can collide, adjacent table scores can run together, a translated caption can drift away from its own table, and code indentation that looks right on screen can disappear when copied. To make papers genuinely usable, I added PDF-level repairs and reader behavior around the engine, investigated the geometric conditions behind the failures, and checked them on reproducible inputs.
+
+| Engineering beyond the translation pipeline | Evidence, not just appearance |
+| --- | --- |
+| **Mathematical typesetting** | Keep original mathematical glyphs as identity-preserving atomic groups through translation layout, then place them against glyph and drawing obstacles. Check superscripts, brackets, transpose marks and glyph counts. After repair, ℝ and its superscript H start **7.879 pt** apart, matching the source. |
+| **Table geometry and scores** | Repair spans, row heights and cell boundaries from the source rules, columns and available cell space—rather than centering a two-column table on the page. Border-crossing alerts fell from **37 to 0** across one 60-table replay. After fixing translated captions for Tables IV–VI, four font modes put each within **0.001 pt** of its table center; pixels outside the caption regions stayed unchanged. |
+| **Usable text and citations** | Move link hotspots with reflowed text. In the same citation case, 4 fonts × 3 citations × 3 PDF views produced **36/36 correct target pages**. Reconstruct code indentation from glyph positions on copy; the result passed Python syntax parsing in the same Chromium-based reader. |
+
+These fixes affect the PDF text layer, not just pixels in a screenshot, so text remains searchable, selectable, copyable and clickable after export. Release 1.1.1 also repairs detached hats using source-backed variable order, including wrapped β̂, τ̂ and selected uppercase variables. Unruled dense tables and some constrained inline formulas remain explicit cases to check against the source; the README does not claim every output is solved.
+
+Trace the work in source: [identity-preserving math groups](app/formula_groups.py), [math restoration](app/formula_restore.py), [cell geometry solver](app/table_cells.py), [PDF styling and link repair](app/pdf_style.py), and [code indentation on copy](app/code_spaces.py). PDFMathTranslate-next / BabelDOC supplies the underlying analysis and translation pipeline; this project adds and tests the reading-quality repairs around its output.
 
 <a id="real-zh-tw-samples"></a>
 ## Real zh-TW translation samples
 
 English is on the left and Traditional Chinese in DFKai-SB is on the right. These examples use existing translations re-rendered with the layout fixes in the v1.1.0 reissue. Click any image to view it at 3,840 pixels wide.
 
-**Already using the first v1.1.0 build?** The updater only offers newer versions. Close the app and extract the replacement ZIP over your installation, keeping `data` and `runtime`. Reopen the document to refresh the layout without translating it again.
+**Already using v1.1.0?** Check for v1.1.1 under Settings → Software Update. Reopen the document after updating to refresh inline math accents without translating it again.
 
 ### Code and indentation
 
@@ -45,9 +61,22 @@ English is on the left and Traditional Chinese in DFKai-SB is on the right. Thes
 
 **Technical paper, p. 6:** the translated captions are centered over their own tables: Table IV spans the page, while Tables V and VI each occupy one column.
 
+## More than a translated PDF
+
+- **Read before the whole paper finishes.** The first two pages become available first. Cancel a long job and resume from completed batches.
+- **Bring your own model.** Connect an OpenAI-compatible endpoint or preset-based OpenAI, Gemini, Claude and DeepSeek APIs; use an LM Studio/Ollama model on your machine; or try the keyless Google route. Provider API charges may apply.
+- **A reader, not only a file converter.** Compare original and translation side by side or stacked, search both languages with paired highlights, and follow in-document citations.
+- **Reflow locally.** Switch among the source style, DFKai-SB, Microsoft JhengHei and PMingLiU without paying for another translation request.
+- **Keep technical details usable.** We test displayed math, algorithm line numbers, code indentation after copy, table alignment, extracted values and citation targets. Dense borderless tables and some inline formulas still need a source check.
+- **Take either PDF with you.** Export a normal-width translation or a wider bilingual edition with English on the left and Traditional Chinese on the right.
+
+### Measured, not just listed
+
+A short paper took about 15–25 seconds for its first readable pages and 30–60 seconds overall in our measured runs. For the 56-page NIST FIPS 203, the first two pages appeared in about 48 seconds and the full translation took about 6.4 minutes. Results depend on your model, provider load and hardware; long-document token use and API cost grow too. Conditions and limitations are detailed below. We have also run a clean-install test from the reissued Windows ZIP through Chrome’s first-run setup screen.
+
 Sources: [NIST FIPS 203](https://csrc.nist.gov/pubs/fips/203/final), [A Note on the Variance in Principal Component Regression](https://arxiv.org/abs/2301.01543), [technical paper, Tables IV–VI](https://arxiv.org/abs/2612.18528). See also [R17 acceptance measurements](docs/screenshots/acceptance/measurements.json).
 
-## From v1.0.0 to v1.1.0: code, equations, tables and citations
+## Engineering before and after: code, equations, tables and citations
 
 I built this open-source reader so I could work with a paper’s code, equations and data while reading it in Traditional Chinese. The first release could show two pages side by side. Then I noticed that **indentation visible on the page could disappear on paste**. That changed how I test a PDF: copy the code, extract the numbers and follow the citations.
 

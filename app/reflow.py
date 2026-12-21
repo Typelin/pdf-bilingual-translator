@@ -1675,7 +1675,147 @@ def _grouped_hat_pairs(glyphs, hats, source_page):
     return pairs
 
 
-def _fix_detached_hats(data: bytes, source_page, target_page) -> tuple[bytes, int]:
+def _math_hat_edits(data, source_page, target_page):
+    """Match detached marks against accented and plain variables in drawing order.
+
+    Compare Greek math letters separately from limits/subscripts that may be
+    reordered. For mathematical capitals require the adjacent formula too.
+    None leaves unsupported pages to the legacy inline/indicator pass.
+    """
+    import accents
+    import text_order
+
+    def greek(c):
+        return 'Α' <= c['text'] <= 'ω' and c['text'].isalpha() and _MATH_FONT_RE.search(c['font'])
+
+    src = accents._chars(source_page)
+    unchanged = data, 0
+    expected = {}
+    capitals = set()
+    other = []
+    for h in src:
+        if h['text'] != 'ˆ':
+            continue
+        base = accents._base_of(h, src)
+        if not base:
+            return unchanged
+        if not greek(base):
+            if base['text'].isupper() and (0x1D400 <= ord(base['text']) <= 0x1D7FF
+                                           or base['font'].startswith('CIDFont+')):
+                capitals.add((base['text'], base['font']))
+            else:
+                other.append((base['text'], base['font']))
+                continue
+        if id(base) in expected:
+            return unchanged
+        expected[id(base)] = h
+    if not expected:
+        return None
+    if other and not capitals:
+        return unchanged
+
+    def variables(chars):
+        return [c for c in chars if greek(c) or (c['text'], c['font']) in capitals]
+
+    original = variables(src)
+    dst = accents._chars(target_page)
+    translated = variables(dst)
+    if ([(c['text'], c['font']) for c in original] != [(c['text'], c['font']) for c in translated]
+            or len(target_page.get_contents()) != 1 or target_page.rotation):
+        return unchanged
+    pending = {id(t): (expected[id(s)], s, t) for s, t in zip(original, translated) if id(s) in expected}
+    loose = []
+    for h in dst:
+        if h['text'] != 'ˆ':
+            continue
+        base = accents._base_of(h, dst)
+        if base is None:
+            loose.append(h)
+        elif (base['text'], base['font']) in other:
+            other.remove((base['text'], base['font']))
+        elif pending.pop(id(base), None) is None:
+            return unchanged
+    if other or not loose or len(loose) > len(pending):
+        return unchanged
+
+    # Check the decoded length, not literal bytes: a Type1 (^A) is two
+    # characters, while an Identity-H <014a> is only one.
+    code_width = text_order._code_width(target_page)
+    height = target_page.rect.height
+    blocks = []
+    for m in _GLYPH_BLOCK.finditer(data):
+        pos = _POS.match(m['body'])
+        if not pos:
+            continue
+        blocks.append((float(pos['x']), height - float(pos['y']), float(m['size']), m))
+
+    def block(c):
+        hits = [m for x, y, size, m in blocks if abs(x - c['x']) < .001
+                and abs(y - c['y']) < .001 and abs(size - c['size']) < .001]
+        if len(hits) != 1:
+            return None
+        m = hits[0]
+        width = code_width.get(m['font'].decode('latin-1'))
+        tail = m['body'][_POS.match(m['body']).end():].strip()
+        if not tail.endswith(b'Tj') or width not in (1, 2):
+            return None
+        try:
+            op, = text_order.parse_ops(tail)
+            if op.name == 'Tj' and len(op.operands) == 1 and len(text_order._strings(op)[0][1]) == width:
+                return m
+        except (text_order.Unsupported, ValueError, IndexError):
+            pass
+        return None
+
+    # Recover one lost mark only from a matching sibling in this stream.
+    missing = len(pending) - len(loose)
+    styles = {(s['text'], s['font'], h['font']) for h, s, _ in pending.values()}
+    if missing and (capitals or missing != 1 or len(loose) != 1 or len(styles) != 1):
+        return unchanged
+    ink = rb'\s*(?:/\S+\s+gs\s+)?(?:(?:0(?:\.0+)?\s+g(?:\s+0\s+G)?|0\s+0\s+0\s+1\s+k|0\s+0\s+0\s+rg)\s+)?'
+    edits = []
+    for i, (hat, source, base) in enumerate(pending.values()):
+        mark = loose[i] if i < len(loose) else loose[0]
+        m, anchor = block(mark), block(base)
+        if (not m or not anchor or m is anchor or abs(mark['size'] - base['size']) > .06 * base['size']
+                or not re.fullmatch(ink, m['pre'])
+                or abs(mark['y'] - base['y']) > 2.0 * base['size']
+                or abs(source['y'] - base['y']) > 3 * source['size']):
+            return unchanged
+        rise = (source['y'] - hat['y']) * base['size'] / source['size']
+        # A translated line break can create a large document-coordinate gap;
+        # accept up to 2em only when the mark still matches the source-relative
+        # hat/base rise within the ordinary 1.6em envelope.
+        if abs(mark['y'] - (base['y'] - rise)) > 1.6 * base['size']:
+            return unchanged
+        x = (base['left'] + base['right'] - mark['right'] + mark['left']) / 2
+        if (source['text'], source['font']) in capitals:
+            # A translated word may intervene before the variable, but not
+            # another occurrence of that variable. Verify its formula suffix.
+            start, end = dst.index(mark), dst.index(base)
+            if not 1 <= end - start <= 6 or any(c['text'] == base['text'] for c in dst[start+1:end]):
+                return unchanged
+            suffix = ''.join(c['text'] for c in dst[end+1:end+3])
+            if base['text'].isascii():
+                if len(suffix) != 2 or suffix[0] not in '=\uf03d' or suffix[1] != base['text']:
+                    return unchanged
+            else:
+                k = src.index(source)
+                if len(suffix) != 2 or suffix != ''.join(c['text'] for c in src[k+1:k+3]):
+                    return unchanged
+            if mark['font'] == hat['font']:
+                x = base['x'] + (hat['x'] - source['x']) * base['size'] / source['size']
+        pos = _POS.match(m['body'])
+        new = (data[m.start():m.start('body')] + _num(x) + b' ' + _num(height - base['y'] + rise)
+               + data[m.start('body') + pos.end('y'):m.end()])
+        edits.append((anchor.start(), anchor.start(), new + b' '))
+        if i < len(loose):
+            edits.append((m.start(), m.end(), b' '))
+    from formula_groups import _splice
+    return _splice(data, sorted(edits)), len(pending)
+
+
+def _fix_detached_hats(data: bytes, source_page, target_page, *, replay=False) -> tuple[bytes, int]:
     """Re-center standalone circumflex hats (U+02C6) drawn left of their base variable.
 
     Some Word/MathType PDFs emit `^` as a separate glyph positioned via negative
@@ -1684,12 +1824,25 @@ def _fix_detached_hats(data: bytes, source_page, target_page) -> tuple[bytes, in
     immediately before the variable (`^ X`). Center it over the variable (or over
     the first letter inside `1(X=X)` when the source hat sits over a letter).
     """
+    source_trace = source_page.get_texttrace()
     src_has_hat = any(
         chr(code) == "\u02c6"
-        for sp in source_page.get_texttrace() if sp.get("type") != 3
+        for sp in source_trace if sp.get("type") != 3
         for code, *_ in sp["chars"] if 0 <= code <= 0x10FFFF
     )
     if not src_has_hat:
+        return data, 0
+    if any(0x391 <= code <= 0x3c9 or 0x1d400 <= code <= 0x1d7ff
+           or (65 <= code <= 90 and (sp.get('font') or '').startswith('CIDFont+'))
+           for sp in source_trace for code, *_ in sp['chars']):
+        try:
+            result = _math_hat_edits(data, source_page, target_page)
+        except (RuntimeError, ValueError, KeyError, TypeError, IndexError):
+            logger.debug('unsupported math accent stream', exc_info=True)
+            return data, 0
+        if result is not None:
+            return result
+    if replay:  # Old library entries already went through the inline pass.
         return data, 0
     glyphs = []
     for sp in target_page.get_texttrace():

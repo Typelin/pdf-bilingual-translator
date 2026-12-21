@@ -63,7 +63,7 @@ class UpdaterTests(unittest.IsolatedAsyncioTestCase):
         (self.root / "app" / "update.ps1").write_text("#", "utf-8")
         (self.root / "runtime" / "venv").mkdir(parents=True)
         (self.root / "data").mkdir()
-        self.up = U.Updater(version="1.1.0", root=self.root, app_dir=self.root / "app",
+        self.up = U.Updater(version="1.1.1", root=self.root, app_dir=self.root / "app",
                             data_dir=self.root / "data", config=FakeConfig())
         self.routes = {}
 
@@ -79,6 +79,26 @@ class UpdaterTests(unittest.IsolatedAsyncioTestCase):
         return patch.object(self.up, "_client", lambda timeout: httpx.AsyncClient(transport=transport, follow_redirects=True))
 
     # ---- selection --------------------------------------------------------------
+    async def test_patch_upgrade_from_110_and_no_repeat_offer(self):
+        data = release_zip('1.1.1')
+        package = asset('1.1.1', data)
+        notes = '改善數學式顯示，測試 App 內更新。'
+        self.routes[U.RELEASES_API] = [
+            release('1.1.2', draft=True), release('1.1.2', prerelease=True),
+            release('1.1.1', f'<!-- app-changelog -->{notes}<!-- /app-changelog -->', [package]),
+            release('1.1.0')]
+        self.routes[package['browser_download_url']] = data
+        self.up.version = '1.1.0'
+        with self.serve():
+            latest = (await self.up.check())['latest']
+            self.assertEqual(latest['version'], '1.1.1')
+            self.assertEqual([x['notes'] for x in latest['notes']], [notes])
+            self.up.start_download()
+            await self.up._task
+            self.assertEqual(self.up.download['status'], 'ready')
+            self.up.version = '1.1.1'
+            self.assertIsNone((await self.up.check())['latest'])
+
     async def test_picks_newest_and_collects_notes_of_every_newer_release(self):
         data = release_zip("1.3.0")
         self.routes[U.RELEASES_API] = [
@@ -86,7 +106,7 @@ class UpdaterTests(unittest.IsolatedAsyncioTestCase):
             release("1.3.0", "intro <!-- app-changelog -->\n### Fixes\n- three\n<!-- /app-changelog --> ### Checksum",
                     [asset("1.3.0", data)]),
             release("1.2.0", "- two"),
-            release("1.1.0", "- current"),
+            release("1.1.1", "- current"),
             release("1.0.0", "- old"),
         ]
         with self.serve():
@@ -98,7 +118,7 @@ class UpdaterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(s["latest"]["asset"]["sha256"], hashlib.sha256(data).hexdigest())
 
     async def test_up_to_date_and_network_error(self):
-        self.routes[U.RELEASES_API] = [release("1.1.0"), release("1.0.1")]
+        self.routes[U.RELEASES_API] = [release("1.1.1"), release("1.0.1")]
         with self.serve():
             s = await self.up.check()
         self.assertIsNone(s["latest"])
@@ -184,7 +204,7 @@ class UpdaterTests(unittest.IsolatedAsyncioTestCase):
 
     def test_result_reporting(self):
         pending = self.up.pending_file
-        pending.write_text(json.dumps({"from": "1.0.1", "to": "1.1.0", "notes": []}), "utf-8")
+        pending.write_text(json.dumps({"from": "1.0.1", "to": "1.1.1", "notes": []}), "utf-8")
         self.assertEqual(self.up.read_result()["status"], "ok")  # running the new version
         pending.write_text(json.dumps({"from": "1.1.0", "to": "1.2.0", "notes": []}), "utf-8")
         self.assertEqual(self.up.read_result()["status"], "failed")  # still old, no outcome

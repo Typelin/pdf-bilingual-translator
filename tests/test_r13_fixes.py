@@ -225,6 +225,92 @@ class AccentTests(unittest.TestCase):
         pairs = reflow._grouped_hat_pairs(hats + vars_, hats, source)
         self.assertEqual([pairs[id(h)]["ch"] for h in hats], ["X", "x"])
 
+    def _greek_replay(self, missing=False, mismatch=False, extra=False, second_y=215,
+                      pre=b'', type1=None):
+        import reflow
+        math = 'LMMathItalic10-Bold'
+        def beta(x, y):
+            return ('β', math, 10, x, y, 6)
+        def hat(x, y):
+            return ('ˆ', 'Noto Serif Regular', 10, x, y, 4)
+        sigma = [hat(101, 250), ('σ', math, 10, 100, 250, 6), ('σ', math, 10, 125, 250, 6)]
+        source = _FakePage([hat(101, 197.5), beta(100, 200), beta(150, 200),
+                            beta(120, 215), hat(171, 212.5), beta(170, 215)] + sigma)
+        glyphs = [hat(30, 200), beta(140, 200), beta(180, 200),
+                  ('文', 'Serif', 10, 30, 213, 10)]
+        if not missing:
+            glyphs.append(hat(45, second_y))
+        glyphs.extend([beta(150, 215), beta(220, 215)] + sigma)
+        if mismatch:
+            glyphs.append(beta(240, 215))
+        if extra:
+            glyphs.append(hat(250, 280))
+        glyphs.append(('^', 'Courier', 10, 12, 300, 5))
+        target = _FakePage(glyphs)
+        target.rect = pymupdf.Rect(0, 0, 400, 400)
+        target.rotation = 0
+        target.get_contents = lambda: [1]
+        target.xref = 2
+        target.get_fonts = lambda full: [(3, 'ttf', 'Type0', math, 'F', 'Identity-H', 0),
+                                         (4, 'cff', 'Type1', 'LMRoman', 'R', 'WinAnsiEncoding', 0)]
+        stream = b' '.join(f'q BT /F {sz} Tf {x} {400-y} TD <{ord(ch):04x}>Tj ET Q'.encode()
+                           for ch, _, sz, x, y, _ in glyphs)
+        if type1:
+            stream = stream.replace(b'/F 10 Tf 30 200 TD <02c6>', b'/R 10 Tf 30 200 TD ' + type1, 1)
+        stream = stream.replace(b'q BT', b'q ' + pre + b'BT', 1)
+        return stream, reflow._fix_detached_hats(stream, source, target)
+
+    def test_wrapped_hat_and_black_ink(self):
+        for pre in (b'0 0 0 1 k ', b'0 0 0 rg '):
+            _, (result, n) = self._greek_replay(second_y=197.5, pre=pre)
+            self.assertEqual(n, 2)
+            self.assertIn(b'221 187.5 TD <02c6>', result)
+            self.assertEqual(result.count(pre), 1)
+        for kwargs in ({'second_y': 194}, {'pre': b'1 0 0 1 0 0 cm '}, {'pre': b'0.5 g '}):
+            original, result = self._greek_replay(**kwargs)
+            self.assertEqual(result, (original, 0))
+
+    def test_type1_hat_never_moves_an_adjacent_letter(self):
+        for show in (b'(^A)', b'<5e41>'):
+            original, result = self._greek_replay(type1=show)
+            self.assertEqual(result, (original, 0))
+        self.assertEqual(self._greek_replay(type1=b'(^)')[1][1], 2)
+
+    def test_wrapped_capital_requires_formula_context_in_library_replay(self):
+        import reflow
+        for symbol, font, suffix in [('𝐻', 'LibertineMathMI', '𝑖='), ('X', 'CIDFont+F6', '=X')]:
+            def run(text, x, y):
+                return _set(text, font, 10, x, y, 6)
+            src = _FakePage(run('ˆ', 101, 198) + run(symbol + suffix, 100, 200))
+            for valid in (True, False):
+                tail = suffix if valid else suffix.replace('=', '+')
+                dst = _FakePage(run('ˆ', 301, 185) + run('：', 310, 185) + run(symbol + tail, 80, 200))
+                dst.rect = pymupdf.Rect(0, 0, 400, 400)
+                dst.rotation, dst.xref = 0, 2
+                dst.get_contents = lambda: [1]
+                dst.get_fonts = lambda full: [(3, 'cff', 'Type1', font, 'F', 'WinAnsiEncoding', 0)]
+                stream = (b'q 0 g 0 G BT /F 10 Tf 301 215 TD (^)Tj ET Q '
+                          b'q BT /F 10 Tf 80 200 TD <1d>Tj ET Q')
+                updated, n = reflow._fix_detached_hats(stream, src, dst, replay=True)
+                self.assertEqual(n, int(valid), symbol)
+                self.assertEqual(updated.strip(),
+                                 stream.replace(b'301 215', b'81 202').strip() if valid else stream.strip())
+
+    def test_prose_hats_follow_first_then_second_beta_and_leave_sigma_intact(self):
+        for missing in (False, True):
+            with self.subTest(missing=missing):
+                original, (result, n) = self._greek_replay(missing=missing)
+                self.assertEqual(n, 2)
+                self.assertIn(b'141 202.5 TD <02c6>', result)
+                self.assertIn(b'221 187.5 TD <02c6>', result)
+                self.assertEqual(result.count(b'<02c6>'), 3)
+                self.assertEqual(result[result.index(b'101 150 TD'):], original[original.index(b'101 150 TD'):])
+
+    def test_ambiguous_math_stream_or_unrelated_hat_is_left_alone(self):
+        for kwargs in ({'mismatch': True}, {'extra': True}):
+            original, result = self._greek_replay(**kwargs)
+            self.assertEqual(result, (original, 0))
+
     def test_already_raised_hat_is_not_a_detached_cluster(self):
         import reflow
         source = _FakePage([

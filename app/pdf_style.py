@@ -23,7 +23,7 @@ FONTS = {
     "ming": ("新細明體", "mingliu.ttc", 1),
 }
 FONT_DIR = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts"
-LAYOUT_VERSION = 11
+LAYOUT_VERSION = 12
 # Earlier builds offered YaHei, whose glyph shapes follow mainland standards.
 ALIASES = {"yahei": "jhenghei"}
 
@@ -1918,6 +1918,20 @@ def render(original, translated, output, choice, pages, dual=True):
             faces["ZhBody"] = TextFace(filename, index, codes)
             if choice == "jhenghei" and (FONT_DIR / "msjhbd.ttc").exists():
                 faces["ZhHeavy"] = TextFace("msjhbd.ttc", 0, codes)
+        # Previously translated library entries do not pass through the
+        # translation worker again. Repair their marks before replacing fonts.
+        import fixes, reflow
+        if fixes.on('reflow'):
+            for i in selected:
+                page = doc[i]
+                refs = page.get_contents()
+                if len(refs) != 1 or page.rotation or page.rect != src[i].rect:
+                    continue
+                data = doc.xref_stream(refs[0]) or b''
+                updated, count = reflow._fix_detached_hats(data, src[i], page, replay=True)
+                if count:
+                    doc.update_stream(refs[0], updated)
+                    stats['hats'] = stats.get('hats', 0) + count
         for i in selected:
             restyle(src[i], doc[i], faces, stats)
         if dual:
@@ -1925,7 +1939,7 @@ def render(original, translated, output, choice, pages, dual=True):
             for i in selected:
                 code_spaces.restore(src[i], doc[i])
             boxes = restore_navigation(src, doc, selected=set(selected))
-        elif not any(stats.get(k) for k in ("glyphs", "bold", "underlines", "row_glyphs", "term_glyphs", "centered", "unicode_maps", "heading_ink")):
+        elif not any(stats.get(k) for k in ("glyphs", "bold", "underlines", "row_glyphs", "term_glyphs", "centered", "unicode_maps", "heading_ink", "hats")):
             return stats
         doc.save(output / "translated.pdf", garbage=3, deflate=True)
         if dual:
