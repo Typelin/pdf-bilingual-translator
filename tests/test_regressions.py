@@ -11,6 +11,7 @@ import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 from library import Library, JobManager, parse_pages, set_to_spec, spec_to_set
+import layout_fix
 from storage import publish
 import endpoints
 import engine_patches
@@ -49,6 +50,23 @@ class PairedSearchTests(unittest.TestCase):
             pair = search.search(sources, "vector", [("vector", "向量")])["hits"][0]
             self.assertEqual(pair["peer"]["snippet"]["match"], "向量")
             self.assertNotIn("peer", search.search(sources[:1], "key")["hits"][0])
+
+
+class MergeOutputTests(unittest.TestCase):
+    def test_result_survives_native_mupdf_stdout_noise(self):
+        from pdf_merge import parse_merge_result
+
+        payload = {"bold": 34, "layout": 8, "styled": True}
+        noisy = (("MuPDF error: syntax error: unknown cid font type\r\n\r\n" * 3)
+                 + json.dumps(payload) + "\r\n").encode("utf-8")
+        self.assertEqual(parse_merge_result(noisy), payload)
+        self.assertEqual(parse_merge_result(json.dumps(payload).encode("utf-8")), payload)
+
+    def test_missing_result_has_actionable_error_without_raw_decode_exception(self):
+        from pdf_merge import parse_merge_result
+
+        with self.assertRaisesRegex(RuntimeError, "子程序未回傳有效結果"):
+            parse_merge_result(b"MuPDF error: synthetic diagnostic\r\n")
 
 
 class LinkPlacementTests(unittest.TestCase):
@@ -622,3 +640,255 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class GenericBlockTests(unittest.TestCase):
+    """Code blocks and reference lists, recognised by structure alone."""
+
+    rect = staticmethod(lambda item: [c[1] for c in item[0]])
+    as_box = staticmethod(lambda b, name="plain text": (tuple((64, float(v)) for v in b), 0.99, name))
+
+    def box(self, x0, y0, x1, y1, name="plain text"):
+        return self.as_box((x0, y0, x1, y1), name)
+
+    def test_code_run_is_kept_and_prose_keeps_its_own_box(self):
+        lines = [(72, 100, 300, 110, "Use a loop to print each item:"),
+                 (72, 114, 200, 124, "for x in items:"),
+                 (90, 128, 220, 138, "print(x)"),
+                 (72, 142, 180, 152, "finally:")]
+        code = [l[:4] for l in lines[1:]]
+        out = layout_fix._split_code([self.box(70, 98, 320, 154)], lines, code, self.rect, self.as_box)
+        names = [b[2] for b in out]
+        self.assertEqual(names.count("isolate_formula"), 3)
+        self.assertEqual(names.count("plain text"), 1)
+        prose = next(b for b in out if b[2] == "plain text")
+        self.assertLess(self.rect(prose)[3], 114)
+
+    def test_single_inline_code_line_stays_prose(self):
+        lines = [(72, 100, 300, 110, "The function returns"),
+                 (72, 114, 200, 124, "numpy.linalg.solve(a, b)"),
+                 (72, 128, 300, 138, "for any square matrix.")]
+        box = self.box(70, 98, 320, 140)
+        out = layout_fix._split_code([box], lines, [lines[1][:4]], self.rect, self.as_box)
+        self.assertEqual(out, [box])
+
+    def test_bracket_numbered_references_are_split(self):
+        lines = [(72, 100, 300, 110, "[5] A. Author, Title one, J. Phys. 1 (2020)"),
+                 (80, 112, 300, 122, "pp. 1-10."),
+                 (72, 124, 300, 134, "[6] B. Author, Title two, Nature 2 (2021)."),
+                 (72, 136, 300, 146, "[7] C. Author, Title three, Science 3 (2022).")]
+        out = layout_fix._split_numbered_items([self.box(70, 98, 310, 148)], lines, self.rect, self.as_box)
+        self.assertEqual(len(out), 3)
+
+    def test_hanging_indent_bibliography_is_split(self):
+        rows = [(72, "Adams, J. 2020, ApJ, 900, 1, a long title that"), (84, "wraps to a second line"),
+                (72, "Brown, K. 2021, MNRAS, 500, 2, another title"), (84, "that also wraps"),
+                (72, "Clark, L. 2022, A&A, 650, 3, third entry"), (84, "with its own continuation")]
+        lines = [(x, 100 + 12 * i, 300, 110 + 12 * i, t) for i, (x, t) in enumerate(rows)]
+        out = layout_fix._split_hanging([self.box(70, 98, 310, 172)], lines, self.rect, self.as_box)
+        self.assertEqual(len(out), 3)
+
+    def test_indented_paragraphs_are_not_a_hanging_list(self):
+        xs = [72, 72, 72, 84, 72, 72, 84, 72]
+        lines = [(x, 100 + 12 * i, 300, 110 + 12 * i, f"line {i} of ordinary prose text")
+                 for i, x in enumerate(xs)]
+        box = self.box(70, 98, 310, 196)
+        self.assertEqual(layout_fix._split_hanging([box], lines, self.rect, self.as_box), [box])
+        xs = [84, 72, 72, 84, 72, 72]
+        lines = [(x, 100 + 12 * i, 300, 110 + 12 * i, f"line {i}") for i, x in enumerate(xs)]
+        self.assertEqual(layout_fix._split_hanging([box], lines, self.rect, self.as_box), [box])
+
+    def test_boxes_in_different_columns_and_rows_are_not_merged(self):
+        # Negative overlaps in x and y once multiplied to a positive "overlap"
+        # and chained boxes of both columns into one region over the page.
+        left = self.box(50, 100, 300, 300)
+        right = self.box(320, 320, 560, 700)
+        out = layout_fix._merge_line_fragments([left, right], self.rect)
+        self.assertEqual(sorted(self.rect(b)[0] for b in out), [50, 320])
+
+    def test_box_over_two_columns_is_split_at_the_gutter(self):
+        lines = [(50, 100 + 12 * i, 290, 110 + 12 * i, "left column text") for i in range(4)]
+        lines += [(320, 100 + 12 * i, 560, 110 + 12 * i, "right column text") for i in range(4)]
+        out = layout_fix._split_columns([self.box(48, 98, 562, 150)], lines, self.rect, self.as_box)
+        self.assertEqual(sorted(round(self.rect(b)[0]) for b in out), [49, 319])
+        self.assertTrue(all(self.rect(b)[2] - self.rect(b)[0] < 260 for b in out))
+
+    def test_run_in_heading_and_pushed_word_are_not_columns(self):
+        lines = [(50, 100, 150, 110, "Proof of Equation 7."), (170, 100, 560, 110, "Let T denote the total"),
+                 (50, 112, 150, 122, "all units in cohort"), (50, 124, 560, 134, "number of periods across"),
+                 (50, 136, 520, 146, "Since the estimator admits"), (545, 136, 560, 146, "to"),
+                 (50, 148, 520, 158, "the decomposition below"), (545, 148, 560, 158, "we")]
+        box = self.box(48, 98, 562, 160)
+        self.assertEqual(layout_fix._split_columns([box], lines, self.rect, self.as_box), [box])
+
+    def test_justified_single_column_is_not_split(self):
+        lines = [(50, 100 + 12 * i, 560, 110 + 12 * i, "full width text") for i in range(5)]
+        box = self.box(48, 98, 562, 162)
+        self.assertEqual(layout_fix._split_columns([box], lines, self.rect, self.as_box), [box])
+
+    def test_outer_list_box_over_entry_boxes_is_not_split_again(self):
+        rows = [(72, "Adams, J. 2020, ApJ, 900, 1, a long title that"), (84, "wraps to a second line"),
+                (72, "Brown, K. 2021, MNRAS, 500, 2, another title"), (84, "that also wraps"),
+                (72, "Clark, L. 2022, A&A, 600, 3, third title"), (84, "and its continuation")]
+        lines = [(x, 100 + 12 * i, 300, 110 + 12 * i, t) for i, (x, t) in enumerate(rows)]
+        outer = self.box(70, 98, 310, 174)
+        entries = [self.box(70, 98 + 24 * k, 310, 122 + 24 * k) for k in range(3)]
+        out = layout_fix._split_hanging([outer] + entries, lines, self.rect, self.as_box)
+        self.assertEqual(out, [outer] + entries)
+
+    def test_code_line_inside_an_inner_box_is_kept_once(self):
+        lines = [(72, 114, 200, 124, "for x in items:"), (90, 128, 220, 138, "print(x)")]
+        code = [l[:4] for l in lines]
+        outer, inner = self.box(70, 98, 320, 154), self.box(70, 112, 230, 140)
+        out = layout_fix._split_code([outer, inner], lines, code, self.rect, self.as_box)
+        kept = [self.rect(b) for b in out if b[2] == "isolate_formula"]
+        self.assertEqual(len(kept), len({tuple(r) for r in kept}))
+        self.assertEqual(len(kept), 2)
+
+
+class ReferenceKeepTests(unittest.TestCase):
+    """Bibliography entries stay as printed; prose that cites years does not."""
+
+    rect = staticmethod(lambda item: [c[1] for c in item[0]])
+    as_box = staticmethod(lambda b, name="plain text": (tuple((64, float(v)) for v in b), 0.99, name))
+
+    def keep(self, boxes, lines):
+        return [b[2] for b in layout_fix._keep_references(boxes, lines, self.rect, self.as_box)]
+
+    def test_numbered_and_label_entries_are_kept_anywhere(self):
+        lines = [(72, 100, 300, 110, "[12] A. Author, Title, J. Phys. 1 (2020)."),
+                 (72, 120, 300, 130, "[B\u00b4ez70] Pierre B\u00b4ezier. Numerical control, 1970."),
+                 (72, 140, 300, 150, "Smith, J. and Lee, K. 2019, ApJ, 1, 2.")]
+        boxes = [GenericBlockTests.as_box((70, 98 + 20 * k, 310, 112 + 20 * k)) for k in range(3)]
+        self.assertEqual(self.keep(boxes, lines), ["isolate_formula"] * 3)
+
+    def test_prose_citing_a_year_is_translated(self):
+        lines = [(72, 100, 300, 110, "Smith and Lee (2019) showed that the method"),
+                 (72, 112, 300, 122, "converges for all inputs.")]
+        box = GenericBlockTests.as_box((70, 98, 310, 124))
+        self.assertEqual(self.keep([box], lines), ["plain text"])
+
+    def test_loose_entries_need_the_heading_above_them_in_their_column(self):
+        head = (72, 100, 160, 110, "References")
+        entry = "Licheng Liu, Ye Wang, and Yiqing Xu. A practical guide, 2024."
+        below = (72, 120, 300, 130, entry)
+        other = (330, 90, 540, 100, entry)        # right column, above the heading line: still after it
+        left_before = (72, 60, 300, 70, entry)    # same column, above the heading
+        boxes = [GenericBlockTests.as_box((70, 118, 310, 132)), GenericBlockTests.as_box((328, 88, 545, 102)),
+                 GenericBlockTests.as_box((70, 58, 310, 72))]
+        self.assertEqual(self.keep(boxes, [head, below, other, left_before]),
+                         ["isolate_formula", "isolate_formula", "plain text"])
+
+    def test_left_column_prose_below_a_right_column_heading_is_translated(self):
+        head = (330, 100, 420, 110, "References")
+        prose = (72, 300, 300, 310, "Clarke, Daniel et al. extend the model in 2021 to")
+        box = GenericBlockTests.as_box((70, 298, 310, 312))
+        self.assertEqual(self.keep([box], [head, prose]), ["plain text"])
+
+    def test_entries_stop_at_the_next_title(self):
+        head = (72, 100, 160, 110, "References")
+        title = GenericBlockTests.as_box((70, 200, 200, 212), "title")
+        after = (72, 220, 300, 230, "Appendix text, Results for 2021 are in Table 4.")
+        box = GenericBlockTests.as_box((70, 218, 310, 232))
+        self.assertEqual(self.keep([title, box], [head, after]), ["title", "plain text"])
+
+    def test_unsplit_author_year_list_is_kept_whole(self):
+        head = (72, 80, 160, 90, "References")
+        rows = ["Artigue, Heidi, and Gary Smith. 2019. Title one.", "  continued line",
+                "Baker, Ann. 2020. Title two.", "  continued line",
+                "Cole, Bo. 2021. Title three.", "  continued line",
+                "Dunn, Cy. 2022. Title four.", "  continued line", "Eve, Di. 2023. Title five."]
+        lines = [head] + [(72, 100 + 12 * i, 300, 110 + 12 * i, t) for i, t in enumerate(rows)]
+        box = GenericBlockTests.as_box((70, 98, 310, 210))
+        self.assertEqual(self.keep([box], lines), ["isolate_formula"])
+
+    def test_fragmented_ref_counts_visual_rows_and_keeps_col_bottom_split(self):
+        lines = [
+            (72, 100, 95, 110, "[12] A."), (98, 100, 160, 110, "Author, B."),
+            (163, 100, 230, 110, "Coauthor, and"), (233, 100, 290, 110, "C. Last,"),
+            (84, 112, 150, 122, "“Paper title"), (153, 112, 220, 122, "spanning"),
+            (223, 112, 290, 122, "spans,”"),
+            (84, 124, 140, 134, "In Proc."), (143, 124, 210, 134, "Conf.,"), (213, 124, 250, 134, "2024."),
+            (72, 140, 290, 150, "[13] H. Guo and M. P. Singh, “Caspar: Extracting"),
+            (84, 152, 290, 162, "and synthesizing user stories from app reviews,"),
+        ]
+        boxes = [GenericBlockTests.as_box((70, 98, 300, 136)),
+                 GenericBlockTests.as_box((70, 138, 300, 164))]
+        self.assertEqual(self.keep(boxes, lines), ["isolate_formula", "isolate_formula"])
+
+    def test_continuation_bibliography_and_single_author_entry(self):
+        cont_lines = [
+            (76, 100, 300, 110, "[Bol75] K. M. Bolton. Biarc curves. CAD 7(2), 1975."),
+            (77, 112, 300, 122, "[DF15] B. Dong and R. Farouki. Planar quintic"),
+            (108, 124, 300, 134, "curves, 2015."),
+            (75, 136, 300, 146, "[DM12] C. Deng and W. Ma. Hermite data, 2012."),
+        ] * 3
+        cont_lines = [(x0, 100 + 12 * i, x1, 110 + 12 * i, t) for i, (x0, _, x1, _, t) in enumerate(cont_lines)]
+        box = GenericBlockTests.as_box((70, 98, 310, 250))
+        self.assertEqual(self.keep([box], cont_lines), ["isolate_formula"])
+        head = (72, 300, 160, 310, "References")
+        single = (72, 320, 310, 330, "John Gardner. Two-stage differences in differences. 2022.")
+        self.assertEqual(self.keep([GenericBlockTests.as_box((70, 318, 320, 332))], [head, single]),
+                         ["isolate_formula"])
+
+
+class TableValueTests(unittest.TestCase):
+    """Numbers, codes and leaders of a table stay where they are printed."""
+
+    rect = staticmethod(lambda item: [c[1] for c in item[0]])
+    as_box = staticmethod(lambda b, name="plain text": (tuple((64, float(v)) for v in b), 0.99, name))
+
+    def table(self):
+        lines = [(82, 100, 279, 110, "Diseases of heart . . . . (I00-I09,I11)"),
+                 (291, 100, 320, 110, "695,547"), (344, 100, 360, 110, "20.1"),
+                 (82, 110, 279, 120, "COVID-19 . . . . (U07.1)"),
+                 (291, 110, 320, 120, "416,893"), (344, 110, 360, 120, "12.0")]
+        words = [(82, 100, 115, 110, "Diseases"), (117, 100, 125, 110, "of"), (127, 100, 150, 110, "heart"),
+                 (160, 100, 162, 110, "."), (170, 100, 172, 110, "."), (200, 100, 279, 110, "(I00-I09,I11)"),
+                 (291, 100, 320, 110, "695,547"), (344, 100, 360, 110, "20.1"),
+                 (82, 110, 120, 120, "COVID-19"), (130, 110, 132, 120, "."), (250, 110, 279, 120, "(U07.1)"),
+                 (291, 110, 320, 120, "416,893"), (344, 110, 360, 120, "12.0")]
+        return [self.as_box((50, 95, 560, 125), "table")], lines, words
+
+    def test_values_codes_and_leaders_are_pinned_and_labels_stay(self):
+        boxes, lines, words = self.table()
+        out = layout_fix._pin_table_values(boxes, lines, words, self.rect, self.as_box)
+        self.assertEqual(out[0], boxes[0])
+        pins = [self.rect(b) for b in out[1:]]
+        self.assertTrue(all(b[2] == "isolate_formula" for b in out[1:]))
+        # four numbers, the word-less COVID-19 row, and leaders+code after "heart"
+        self.assertEqual(len(pins), 6)
+        first_row = [r for r in pins if r[1] < 110]
+        self.assertTrue(any(r[0] > 155 and r[2] > 278 and r[0] < 291 for r in first_row))  # leaders + code
+        self.assertFalse(any(r[0] < 155 for r in first_row))                              # label words stay
+
+    def test_pins_do_not_reach_into_the_next_row(self):
+        boxes, lines, words = self.table()
+        out = layout_fix._pin_table_values(boxes, lines, words, self.rect, self.as_box)
+        for b in out[1:]:
+            r = self.rect(b)
+            row = 100 if r[1] < 110 else 110
+            self.assertGreater(r[1], row)
+            self.assertLess(r[3], row + 10)
+
+    def test_text_table_without_values_is_left_alone(self):
+        lines = [(60, 100 + 10 * i, 300, 110 + 10 * i, f"Plain sentence number {i} with words") for i in range(6)]
+        box = self.as_box((50, 95, 560, 165), "table")
+        self.assertEqual(layout_fix._pin_table_values([box], lines, [], self.rect, self.as_box), [box])
+
+
+class OutdentedListTests(unittest.TestCase):
+    """Wrapped lines that start left of an indented marker stay inside the item box."""
+
+    rect = staticmethod(lambda item: [c[1] for c in item[0]])
+    as_box = staticmethod(lambda b, name="plain text": (tuple((64, float(v)) for v in b), 0.99, name))
+
+    def test_item_box_holds_outdented_continuation(self):
+        lines = [(80, 100, 300, 110, "1. The treaty country. Generally, this must be the same"),
+                 (70, 110, 300, 120, "which you claimed exemption from tax as a nonresident."),
+                 (80, 120, 300, 130, "2. The treaty article addressing the income."),
+                 (80, 130, 300, 140, "3. The article number in the tax treaty that contains the"),
+                 (70, 140, 300, 150, "saving clause and its exceptions.")]
+        out = layout_fix._split_numbered_items([self.as_box((68, 98, 302, 152))], lines, self.rect, self.as_box)
+        self.assertEqual(len(out), 3)
+        self.assertTrue(all(self.rect(b)[0] <= 70 for b in out))

@@ -1003,7 +1003,10 @@ function openTranslateDialog(doc, after) {
   document.body.append(dlg);
   const note = () => {
     const pid = $("#tr-profile", dlg).value;
+    const langVal = $("#tr-lang", dlg).value;
     const parts = ["譯文固定輸出為繁體中文（台灣）。"];
+    if (langVal === "zh-TW") parts.push("繁體中文原文會直接保留，不呼叫模型、不消耗 token。");
+    else if (langVal === "auto") parts.push("會先偵測語言：純繁中直接保留，混雜簡字或簡中轉為台灣繁中。");
     const p = profiles.find((x) => x.id === pid);
     const changed = prev && prev.profile_id === pid && prev.model !== (p?.model || p?.engine || "");
     $("#tr-go", dlg).textContent = changed ? "重新翻譯選取範圍" : resumable ? "接續翻譯" : "開始翻譯";

@@ -175,8 +175,8 @@ def build_settings(profile_id: str, out_dir: Path, pages: str | None, lang_in: s
     t.lang_out = TARGET_LANG
     t.output = str(out_dir)
     t.qps = int(p.get("qps") or 4)
-    # The engine default (5) skips short labels such as "key" in definition lists.
-    t.min_text_length = 3
+    # The engine default (5) skips short table/list labels such as "No" and "key".
+    t.min_text_length = 2
     if p["kind"] == "free":
         t.pool_max_workers = t.qps
         os.environ.pop(batching.CONCURRENCY_ENV, None)

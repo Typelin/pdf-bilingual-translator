@@ -85,9 +85,26 @@ function Repair-VenvHome {
         if (Test-Path -LiteralPath (Join-Path $old 'python.exe')) { return $false }
         $leaf = Split-Path -Leaf $old
         $new = Join-Path $env:UV_PYTHON_INSTALL_DIR $leaf
-        if (!(Test-Path -LiteralPath (Join-Path $new 'python.exe'))) { return $false }
+        if (!(Test-Path -LiteralPath (Join-Path $new 'python.exe'))) {
+            # uv stores cpython-3.12-* as a junction pointing to the old absolute path.
+            # After moving the folder, fall back to the matching real directory inside runtime\python.
+            $prefix = if ($leaf -match '^(cpython-\d+\.\d+)-') { $Matches[1] + '.' } else { 'cpython-3.12.' }
+            $real = Get-ChildItem -LiteralPath $env:UV_PYTHON_INSTALL_DIR -Directory -ErrorAction SilentlyContinue | Where-Object {
+                ($_.Name.StartsWith($prefix) -or $_.Name -eq $leaf) -and
+                -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -and
+                (Test-Path -LiteralPath (Join-Path $_.FullName 'python.exe') -PathType Leaf)
+            } | Sort-Object Name -Descending | Select-Object -First 1
+            if (!$real) { return $false }
+            $new = $real.FullName
+        }
         $lines[$i] = "home = $new"
         [IO.File]::WriteAllLines($cfg, $lines, [Text.UTF8Encoding]::new($false))
+        # On Windows, uv 0.12+ venv Scripts\python.exe is a trampoline baking the
+        # old absolute path. Refresh it offline with --allow-existing so site-packages stay intact.
+        $newPy = Join-Path $new 'python.exe'
+        if ((Test-Path -LiteralPath $uv -PathType Leaf) -and (Test-Path -LiteralPath $newPy -PathType Leaf) -and !(Test-TranslatorPython)) {
+            Invoke-Quiet { & $uv venv --no-config --offline --python $newPy --allow-existing $venv }
+        }
         return $true
     }
     return $false

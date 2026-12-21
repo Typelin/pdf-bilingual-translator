@@ -1,20 +1,86 @@
 <div align="center">
 
-# PDF 雙語翻譯工具
+# PDF Bilingual Translator｜PDF 雙語翻譯工具
 
-把論文翻成**台灣繁體中文**，左右對照原文閱讀。想列印就下載原頁寬的譯文，想保留對照就把兩種語言存進同一份 PDF。
+**為論文與技術文件打造的開源 PDF 雙語閱讀器**<br>並排閱讀原文與譯文，同時搜尋兩種語言、點選引用跳頁，也能把原文與譯文匯出成一份 PDF。
 
 **[下載 Windows 版](https://github.com/Typelin/pdf-bilingual-translator/releases/latest)** · [English](README.md) · [使用說明](使用說明.md) · [授權](LICENSE)
 
-Windows 10 / 11 x64 · 可攜式 · AGPL-3.0
+Windows 10 / 11 x64 · 可攜式 · AGPL-3.0 · [v1.1.0](https://github.com/Typelin/pdf-bilingual-translator/releases/tag/v1.1.0)
+
+**目前譯為臺灣繁體中文（zh-TW）**，未來計畫支援自行指定目標語言。
 
 </div>
 
 ![深色模式下左右對照英文論文與繁體中文譯文](docs/screenshots/reader-side-by-side-dark.png)
 
+## 從 v1.0.0 到 v1.1.0：程式碼、公式、表格與引用的前後對照
+
+我做這個開源工具，是想一邊讀繁中譯文，一邊直接用裡面的程式、公式和數據。初版已經可以左右對照。後來我發現，**畫面上看得到縮排，不代表貼上後還有縮排**。這成了我驗收 PDF 的方式：把它複製出來、逐欄讀回，再點一次引用。
+
+**同一段 Python，貼上後還能通過語法檢查嗎？** 自動化測試在同一版 Chromium 開啟同一份 [Prwatech Python 速查表譯文](docs/screenshots/acceptance/code-reader.png)，從第 2 頁的 `class Student:` 選到 `asha.average()`，透過隔離剪貼簿按 Ctrl+C、Ctrl+V。兩次只更換閱讀器。
+
+| v1.0.0 · 貼上後 | R17 · 貼上後 |
+| --- | --- |
+| [![初版：程式全部靠左](docs/screenshots/acceptance/v100-paste.png)](docs/screenshots/acceptance/v100-paste.png) | [![R17：縮排與空行保留](docs/screenshots/acceptance/r17-paste.png)](docs/screenshots/acceptance/r17-paste.png) |
+| 8 行非空白程式全部靠左，Python 語法解析失敗。 | **4 格、8 格縮排和兩個空行保留**，`ast.parse` 通過。 |
+
+新版依 PDF 字元位置重建程式碼縮排，判斷不明時仍用瀏覽器原生複製。[9 項複製測試](tests/test_r13_reader_copy.mjs)涵蓋行號、空行、部分選取，以及不能誤刪的數字。這裡只驗證語法，沒有執行貼上的程式。
+
+### 一眼看出差別：公式、表格與引用
+
+點圖放大。下表標出每張圖的來源：**只有明標 v1.0.0 的圖才是初版**。R15 至 R17 是 v1.1.0 發布前的開發輪次，量測保留當時的版本識別。正式版另修正舊排版快取更新及混合語言文件的續翻判斷。
+
+| 讀者遇到的問題 | 修正前 | 修正後或重測 |
+| --- | --- | --- |
+| **公式**<br>基底壓住上標 | [![ℝ 與 H 重疊](docs/screenshots/acceptance/math-after.png)](docs/screenshots/acceptance/math-after.png)<br>舊版重排後，ℝ 向右移，壓住上標 H。 | [![上標 H 清楚可辨](docs/screenshots/acceptance/formula-live.png)](docs/screenshots/acceptance/formula-live.png)<br>R17：兩字起點相距 **7.879 pt**，與原稿一致。 |
+| **排行榜**<br>兩欄讀成一個數 | [![早期實翻：`78.781.9`。](docs/screenshots/acceptance/scores-old.png)](docs/screenshots/acceptance/scores-old.png)<br>早期實翻：`78.781.9`。 | [![R17：`78.7` 和 `81.9` 相隔 **6.55 pt**，可分別擷取。](docs/screenshots/acceptance/scores-live.png)](docs/screenshots/acceptance/scores-live.png)<br>R17：`78.7` 和 `81.9` 相隔 **6.55 pt**，可分別擷取。 |
+| **彩色表格**<br>色塊遮住尾字 | [![色塊蓋住列名尾端](docs/screenshots/acceptance/ax03-before.png)](docs/screenshots/acceptance/ax03-before.png)<br>舊譯文回放仍讀成 `CrossAttentionFusion1460`。 | [![列名與數字分開](docs/screenshots/acceptance/ax03-live.png)](docs/screenshots/acceptance/ax03-live.png)<br>R17 重翻第 6 頁未重現。列名到色塊相隔 **10.39 pt**，五種輸出的局部像素都與原稿一致。 |
+| **引用**<br>文字和可點區錯位 | [![綠框是引用文字，紅框是可點區](docs/screenshots/acceptance/v100-broken-reference.png)](docs/screenshots/acceptance/v100-broken-reference.png)<br>v1.0.0：FIPS 203 譯文的綠框與紅框錯位，每種字體 **0/3** 命中。 | [![紅框對準引用文字](docs/screenshots/acceptance/citation-fixed.png)](docs/screenshots/acceptance/citation-fixed.png)<br>同例本機修正後，4 種字體 × 3 個引用 × 3 個位置（譯文、雙語左欄與右欄），**36/36** 指向第 50 頁。 |
+
+### 我們拿哪些文件測？
+
+最初的 **20 份公開 PDF、124 頁**，包括 11 篇 arXiv 論文與 9 份實務文件。論文涵蓋 Rust／CUDA、數值幾何、生物資訊、統計、量化金融、計量經濟、工程影像、凝態物理、天文、資安與軟體工程。實務文件包括 Python 教材、IRS 表單、SEC 公告、FDA／WHO 衛教及 CDC 統計表。
+
+R13 加入 FIPS 203 節選與 3 份補測樣本，實翻 **24 份、174 頁**，再翻 3 份保留到最後才測的論文（46 頁）。R17 用這 **27 份、220 頁**的舊譯文做離線回歸，另選 **3 份文件的 5 頁重新實翻**。
+
+[查看實驗數據、原始 20 份文件出處及截圖指紋](docs/screenshots/acceptance/measurements.json)
+
+<details>
+<summary><b>展開逐項圖證：從虛擬碼、科學記號到跨欄表頭</b></summary>
+
+| 圖證 | 改了什麼，怎麼驗 |
+| --- | --- |
+| [演算法框](docs/screenshots/acceptance/algorithms.png) | R15，ax02 第 10 頁：保護行號、縮排、分數與矩陣。4 框 **1,072/1,072** 個非空白字元配對，最大位移 0.03 pt。 |
+| [向量轉置](docs/screenshots/acceptance/math-r15.png) | 括號與上標一起換行。R15 的兩組轉置 T 未拆行；第 2、4 頁指定公式區在 216 dpi 比對，最大像素差 0。 |
+| [科學記號](docs/screenshots/acceptance/notation-before-after.png) | 將小數點、乘號與指數當一組。R15 的 supp03 第 6 頁保留 `1.19×10⁻²`、`8.10×10⁻²`、`79,399`，新增空括號 0。 |
+| [英文斷字](docs/screenshots/acceptance/cholesky.png) | R15 把 `Cholesky` 的最後一個 `y` 擠到行尾。R16 重翻同一段，單字保持完整。 |
+| [跨欄儲存格](docs/screenshots/acceptance/table-before-after.png) | R15：還原跨欄 (E) 置中與末列位置。離線檢查同一批 60 張表，越線警報由 37 降至 0。 |
+| [下標與字級](docs/screenshots/acceptance/subscript.png) | R15：5 列 init b_g 回到同一左邊界，字級一致為 5.98 pt。 |
+| [表內引用](docs/screenshots/acceptance/citation-r15.png) | 重排後同步移動點擊框。R15 的 sealed-01 第 10 頁，14 個內部連結沒有空目標。 |
+| [兩層表頭](docs/screenshots/acceptance/headers.png) | R17 的 supp03 第 7 頁，5 處 T2T 都落在兩條橫線之間，沒有壓線。 |
+| [單位與短欄名](docs/screenshots/acceptance/units.png) | R17 的 supp03 第 11 頁，表 5 的 SG 位於最右欄，與相鄰欄名分開。 |
+| [兩張排行榜](docs/screenshots/acceptance/table-live.png) | R17：兩表共 26 + 16 個分數，五版逐一比對數字與順序，最大邊界差小於 0.000062 pt。 |
+| [搜尋與跳轉](docs/screenshots/acceptance/reader-search.png) | R17：第 6 頁原文及譯文各 4 筆。分別複製貼上列名、1460 和「平衡準確率」；點引用從 6 到 7，再點目錄到 2。 |
+
+三聯圖依序為原稿、較早輸出、後續輸出。另見早期 [多欄論文](docs/screenshots/acceptance/columns.png)、[W-9 表單](docs/screenshots/acceptance/form.png)與[法律索引](docs/screenshots/acceptance/legal.png)的局部對照。公式可另比對[舊重排前](docs/screenshots/acceptance/math-before.png)與上表的舊重排後。
+
+</details>
+
+<details>
+<summary><b>測試方法、未覆蓋範圍與開發手記</b></summary>
+
+- **12/18 初版修正紀錄**：排隊與執行中的服務設定都禁止刪除；損壞 PDF 曾在 4 次拒收後留下 4 個目錄，改為先在暫存區驗證，修後抽查沒有新增殘檔。144 頁舊譯文重建導覽，115 個書籤對位；2,437 個具名引用有 2,435 個匹配，兩個譯文缺號處只保留原文連結。
+- **R15**：4 份 7 頁實翻。**R17**：sealed-03 第 5、7 頁 125.4 秒，supp03 第 7、11 頁 133.1 秒，ax03 第 6 頁 88.8 秒。五版是譯文、雙語右欄、標楷體、微軟正黑體與新細明體，並非五次重翻。
+- **R17 離線對照**：用同一批輸入和檢查器與重建的 `e7b1fb01` 比較。149,835 個中日韓字形碰撞 2→0，表頭錯位 1→0，數字錯欄 5→0，格內重疊警報 3→2。215 頁內容流相同，另 5 頁非空白字形順序與數量不變。1,606 個內部連結沒有空目標，不代表全部實點。
+- 偵測到 66 張表，169 頁未偵測到表格，不計為驗表通過。1,310 個數值候選中，1,256 已核對、40 有歧義、14 未匹配。9 個演算法框配對 3,053/3,311 字元。回放仍有小字、上下標、空括號、子圖與落單字形警報；這些數字不衡量翻譯語意。
+- **自動化**：447 項 Python、9 項 Node 通過。[全新資料夾安裝](docs/screenshots/acceptance/first-start.png)耗時 60.54 秒，136 個套件、182 個資源檔。另以 [390 × 844 模擬瀏覽器](docs/screenshots/acceptance/reader-mobile.png)解碼配對並讀到第 6 頁，未測實體手機。
+
+</details>
+
 ## 快速開始
 
-1. 到 [Releases](https://github.com/Typelin/pdf-bilingual-translator/releases/latest) 下載 `pdf-bilingual-translator-v1.1.0-windows.zip`，整包解壓縮到可寫入的資料夾。
+1. 到 [Releases](https://github.com/Typelin/pdf-bilingual-translator/releases/latest) 下載已發布的 Windows ZIP，整包解壓縮到可寫入的資料夾。
 2. 雙擊 **`啟動翻譯工具.bat`**。首次啟動會安裝獨立的 Python 3.12 環境和套件，另下載約 350 MB 的版面模型、字型與相關資源。電腦不必預裝 Python 或 PowerShell 7。
 3. 瀏覽器開啟後，選擇翻譯服務，拖入一份可以選取文字的 PDF。建議先翻兩頁，確認用詞與排版再翻整份。
 4. 用完後按 **設定 → 關閉服務**，或雙擊 **`關閉翻譯工具.bat`**。只關閉網頁分頁，服務仍會在背景執行。
@@ -51,7 +117,7 @@ Windows 10 / 11 x64 · 可攜式 · AGPL-3.0
 | --- | --- | --- | --- |
 | 短論文（3–7 頁，如 IEEE／PhysRev） | 約 15–25 秒 | 約 30–60 秒 | 約 0.7–1.3 萬 |
 | 中型標準文件（56 頁，NIST FIPS 203） | 約 48 秒 | 約 6.4 分鐘 | 約 18.7 萬 |
-| 超長綜述論文（144 頁，`arXiv:2303.18223`） | 約 1 分鐘內 | 約 15–25 分鐘（實測 23 分鐘） | 約 74.3 萬 |
+| 超長綜述論文（144 頁，`arXiv:2303.18223`） | 81 秒 | 1,389.5 秒（約 23 分 10 秒） | 742,668 |
 
 **開啟術語表**（同樣關閉思考、併發 8）：56 頁 FIPS 203 首批約 75 秒可讀、全部約 6.9 分鐘、約 23.7 萬 token（多 26%）；144 頁全部約 18 分鐘（1,074 秒）、約 106 萬 token，其中建術語表約 26.9 萬。兩次 144 頁實測在不同時段跑，總時間差異的原因還沒確認，不代表開術語表比較快。
 
@@ -63,26 +129,7 @@ Windows 10 / 11 x64 · 可攜式 · AGPL-3.0
 
 ![FIPS 203 名詞定義表的標楷體譯文，以及譯文 PDF 與雙語 PDF 下載選單](docs/screenshots/reader-export.png)
 
-### 用手機接著讀
-
-在可信任的網路上，從電腦開啟 **設定 → 手機連線**。手機連上同一個 Wi-Fi，掃描 QR Code 即可配對。閱讀期間請保持電腦和服務運作。配對裝置可以瀏覽書庫、匯入 PDF 和下載譯文。
-
-<table>
-<tr>
-<td width="71%" valign="top">
-
-**電腦書庫** · 從上次讀到的頁面繼續。
-
-<img src="docs/screenshots/library-home.png" alt="書庫顯示最近閱讀、翻譯模型和用量" width="100%">
-</td>
-<td width="29%" valign="top">
-
-**手機閱讀** · 只看譯文。
-
-<img src="docs/screenshots/mobile-kai.png" alt="手機尺寸瀏覽器顯示 FIPS 203 的標楷體譯文" width="100%">
-</td>
-</tr>
-</table>
+**手機接續閱讀**：在可信任的同一個 Wi-Fi 下，從電腦「設定 → 手機連線」掃碼配對，閱讀期間保持服務開啟。
 
 ### 雙語對照搜尋
 

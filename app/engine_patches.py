@@ -11,6 +11,7 @@ import functools
 import html
 import logging
 import os
+import re
 import threading
 
 import requests
@@ -28,6 +29,10 @@ class FatalTranslationError(RuntimeError):
     """An error that retrying cannot fix (bad key, no quota, unknown model)."""
 
 
+# Bump whenever prompt/post-processing guards change so stale cached LLM replies
+# (for example, invented tags or formula placeholders wrapped inside <style>)
+# are not served again on normal ignore_cache=False runs.
+CACHE_REV = "20261221-v15"
 FAIL_FILE_ENV = "PDF_TRANSLATOR_FAIL_FILE"
 _fatal_message: str | None = None
 
@@ -70,7 +75,7 @@ def google_translate_once(text: str, sl: str, tl: str, session: requests.Session
         item = item[0]
     if not isinstance(item, str):
         raise ValueError(f"unexpected google response: {str(data)[:200]}")
-    return html.unescape(item)
+    return batching.soft_break_urls(html.unescape(item))
 
 
 def _fail_loudly(attempt, message: str):
@@ -86,6 +91,31 @@ def _fail_loudly(attempt, message: str):
             raise FatalTranslationError(_fatal_message) from None
 
     return do_translate
+
+
+_GOOGLE_PH_SPACE = re.compile(r"\{\s*v\s*(\d+)\s*\}", re.I)
+
+
+def _protect_google_placeholders(source: str, out: str, retry_fn) -> str:
+    """Ensure free Google output keeps every {vN} math placeholder intact."""
+    if not batching.PLACEHOLDER.search(source):
+        return out
+    def _clean(raw: str) -> str:
+        s = _GOOGLE_PH_SPACE.sub(lambda m: f"{{v{m.group(1)}}}", raw or "")
+        s = batching.strip_unknown_tags(source, s)
+        s = batching.unwrap_style_placeholders(source, s)
+        s = batching.clean_output_punctuation(source, s)
+        return s
+    cleaned = _clean(out)
+    if batching.placeholders_match(source, cleaned):
+        return cleaned
+    try:
+        cleaned2 = _clean(retry_fn())
+        if batching.placeholders_match(source, cleaned2):
+            return cleaned2
+    except Exception:  # noqa: BLE001 - fall back to repairing the first reply
+        pass
+    return batching.repair_placeholders(source, cleaned)
 
 
 def _patch_google() -> None:
@@ -111,7 +141,10 @@ def _patch_google() -> None:
         reraise=True,
     )
     def attempt(self, text):
-        out = google_translate_once(text[:5000], self.lang_in, self.lang_out, session())
+        chunk = text[:5000]
+        out = google_translate_once(chunk, self.lang_in, self.lang_out, session())
+        out = _protect_google_placeholders(
+            chunk, out, lambda: google_translate_once(chunk, self.lang_in, self.lang_out, session()))
         return gmod.remove_control_characters(out)
 
     gmod.GoogleTranslator.do_translate = _fail_loudly(
@@ -277,6 +310,14 @@ def configure_translator(translator, engine) -> None:
 
     base_url = getattr(engine, "openai_base_url", None) or "default"
     translator.add_cache_impact_parameters("base_url", str(base_url).rstrip("/"))
+    translator.add_cache_impact_parameters("pdf_translator_cache_rev", CACHE_REV)
+    import hashlib, word_boundaries
+    gaps = os.environ.get(word_boundaries.ENV)
+    if gaps:
+        translator.add_cache_impact_parameters("source_gaps", hashlib.sha256(gaps.encode()).hexdigest())
+    us_pairs = os.environ.get(word_boundaries.ENV_UNDERSCORES)
+    if us_pairs is not None:
+        translator.add_cache_impact_parameters("source_underscores", hashlib.sha256(us_pairs.encode()).hexdigest())
     # Same headers and thinking fields as the settings page test (endpoints.py).
     headers = endpoints.auth_headers(base_url, getattr(engine, "openai_api_key", None))
     extra = {k: v for k, v in headers.items() if k.lower() != "authorization"}
@@ -301,8 +342,9 @@ def _quiet_engine_logs() -> None:
 
 
 def apply() -> None:
+    import engine_aliases
     _quiet_engine_logs()
-    for patch in (_patch_google, _patch_openai, layout_fix.patch):
+    for patch in (_patch_google, _patch_openai, layout_fix.patch, engine_aliases.patch):
         try:
             patch()
         except Exception:  # a broken patch must not stop the app from starting

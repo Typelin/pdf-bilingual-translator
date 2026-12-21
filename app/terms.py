@@ -36,7 +36,8 @@ CHUNK_CHARS = 40000
 MAX_TERMS_PER_CHUNK = 150
 REFERENCE_LINE = re.compile(r"\[\d+\]|\bet al\.|\barXiv\b|\bvol\.|\bpp\.|\bdoi\b|\bProc\.|\(\d{4}\)|, \d{4}\.", re.I)
 STATE_ABBR = re.compile(r"^[A-Z]{2}$")
-LANG_NAMES = {"en": "English", "ja": "Japanese", "ko": "Korean", "zh-CN": "Simplified Chinese",
+LANG_NAMES = {"auto": "Auto-detect", "en": "English", "ja": "Japanese", "ko": "Korean",
+              "zh-CN": "Simplified Chinese", "zh-TW": "Traditional Chinese",
               "de": "German", "fr": "French", "es": "Spanish"}
 
 EXTRACT_PROMPT = """You are building a translation glossary for an academic paper that will be translated from {lang} into Traditional Chinese as used in Taiwan (zh-TW).

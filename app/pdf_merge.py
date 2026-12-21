@@ -22,6 +22,9 @@ import pymupdf as fitz
 
 # Run as a script with python -I, which leaves this folder off sys.path.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import code_spaces  # noqa: E402
+import engine_aliases  # noqa: E402
+import text_order  # noqa: E402
 from pdf_style import render, restore_navigation, side_by_side  # noqa: E402
 
 
@@ -45,6 +48,10 @@ def assemble(original, chunk, base_raw, base_styled, choice, pages, out, last) -
         try:
             if base_raw:
                 replace_pages(raw, new, pages)
+            engine_aliases.restore(src, raw, pages)
+            text_order.restore_inline_maps(raw)
+            for n in pages:
+                code_spaces.restore(src[n - 1], raw[n - 1])
             raw_boxes = restore_navigation(src, raw, selected=selected)
             raw.save(raw_file, garbage=3, deflate=True)
         finally:
@@ -65,6 +72,14 @@ def assemble(original, chunk, base_raw, base_styled, choice, pages, out, last) -
             source = styled_chunk or (raw_file if base_styled else None)
             if source:
                 with fitz.open(source) as part:
+                    # pdf_style may rebuild monospaced lines as separate text
+                    # objects and collapse one of the leading spaces. Restore
+                    # source indentation on the styled pages too; raw.pdf was
+                    # already repaired above, but the reader normally gets
+                    # this styled copy.
+                    if styled_chunk:
+                        for n in pages:
+                            code_spaces.restore(src[n - 1], part[n - 1])
                     replace_pages(final, part, pages)
             boxes = restore_navigation(src, final, selected=selected)
             final.save(out / "translated.pdf", garbage=3, deflate=True)
@@ -76,6 +91,22 @@ def assemble(original, chunk, base_raw, base_styled, choice, pages, out, last) -
                 side_by_side(src, raw, out / "raw_bilingual.pdf", raw_boxes)
     stats["styled"] = bool(styled_chunk)
     return stats
+
+
+def parse_merge_result(stdout: bytes) -> dict:
+    """Read the final JSON result even if native MuPDF diagnostics reached stdout."""
+    text = stdout.decode("utf-8", "replace")
+    candidates = [text.strip()]
+    candidates += [line.strip() for line in reversed(text.splitlines()) if line.strip().startswith("{")]
+    for candidate in candidates:
+        try:
+            value = json.loads(candidate)
+        except (ValueError, TypeError):
+            continue
+        if isinstance(value, dict):
+            return value
+    tail = text.strip().splitlines()[-1:] or [""]
+    raise RuntimeError(f"無法把譯好的頁面合併進 PDF：子程序未回傳有效結果（{tail[0][:160]}）")
 
 
 async def assemble_files(original, chunk, base_raw, base_styled, choice, pages, out: Path, last: bool) -> dict:
@@ -96,9 +127,13 @@ async def assemble_files(original, chunk, base_raw, base_styled, choice, pages, 
     if child.returncode:
         detail = stderr.decode("utf-8", "replace").strip().splitlines()[-1:] or [""]
         raise RuntimeError(f"無法把譯好的頁面合併進 PDF：{detail[0][:200]}")
-    return json.loads(stdout)
+    return parse_merge_result(stdout)
 
 
 if __name__ == "__main__":
+    # A damaged source font can make MuPDF print tens of thousands of diagnostics.
+    # Keep stdout reserved for the single JSON result read by the parent process.
+    fitz.TOOLS.mupdf_display_errors(False)
+    fitz.TOOLS.mupdf_display_warnings(False)
     args = json.loads(Path(sys.argv[1]).read_text("utf-8"))
-    print(json.dumps(assemble(*args)))
+    print(json.dumps(assemble(*args)), flush=True)

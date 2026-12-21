@@ -1,20 +1,86 @@
 <div align="center">
 
-# PDF Bilingual Translator
+# PDF Bilingual Translator｜PDF 雙語翻譯工具
 
-Read a paper in **Traditional Chinese (Taiwan)** alongside the original. Keep both versions in a single PDF or export the translation at the original page width.
+**Read papers and technical PDFs side by side.** Search both languages, follow citations and export the original and translation in one PDF.<br>**開源 PDF 雙語閱讀器**：並排閱讀論文與技術文件，搜尋原文和譯文、點選引用，匯出雙語 PDF。
 
 **[Download for Windows](https://github.com/Typelin/pdf-bilingual-translator/releases/latest)** · [繁體中文](README.zh-TW.md) · [User guide (中文)](使用說明.md) · [License](LICENSE)
 
-Windows 10 / 11 x64 · Portable · AGPL-3.0
+Windows 10 / 11 x64 · Portable · AGPL-3.0 · [v1.1.0](https://github.com/Typelin/pdf-bilingual-translator/releases/tag/v1.1.0)
+
+**Now: Traditional Chinese (Taiwan, zh-TW).** Planned: choose the target language.<br>**目前譯為臺灣繁體中文（zh-TW）**，未來計畫支援自行指定目標語言。
 
 </div>
 
 ![A technical paper and its Traditional Chinese translation in the dark, side-by-side reader](docs/screenshots/reader-side-by-side-dark.png)
 
+## From v1.0.0 to v1.1.0: code, equations, tables and citations
+
+I built this open-source reader so I could work with a paper’s code, equations and data while reading it in Traditional Chinese. The first release could show two pages side by side. Then I noticed that **indentation visible on the page could disappear on paste**. That changed how I test a PDF: copy the code, extract the numbers and follow the citations.
+
+**Does pasted Python still parse?** An automated Chromium test selected `class Student:` through `asha.average()` on page 2 of the same translated [Prwatech Python cheat sheet](docs/screenshots/acceptance/code-reader.png). It used Ctrl+C and Ctrl+V with an isolated clipboard. Only the reader changed.
+
+| v1.0.0 · pasted text | R17 · pasted text |
+| --- | --- |
+| [![All code starts at column one](docs/screenshots/acceptance/v100-paste.png)](docs/screenshots/acceptance/v100-paste.png) | [![Nested indentation and blank lines survive](docs/screenshots/acceptance/r17-paste.png)](docs/screenshots/acceptance/r17-paste.png) |
+| All 8 nonblank lines start in column one. Python rejects the syntax. | **4- and 8-space indents and two blank lines survive.** `ast.parse` accepts the result. |
+
+The reader uses glyph positions to recover indentation and falls back to native copy when uncertain. [Nine copy tests](tests/test_r13_reader_copy.mjs) cover line numbers, blank lines, partial selections and numbers that must not be dropped. This comparison checks syntax without running the pasted code.
+
+### Before and after: equations, tables and citations
+
+Open any crop at full size. **Only images marked v1.0.0 come from the initial release.** R15–R17 are development rounds leading up to v1.1.0. Measurements retain their original build identifiers. The release also refreshes old layout caches and fixes resume behavior for mixed-language documents.
+
+| What went wrong | Before | Fix or retest |
+| --- | --- | --- |
+| **Math**<br>Overprinted exponent | [![H overlaps ℝ](docs/screenshots/acceptance/math-after.png)](docs/screenshots/acceptance/math-after.png)<br>Earlier reflow pushed ℝ into the superscript H. | [![H is clear of ℝ](docs/screenshots/acceptance/formula-live.png)](docs/screenshots/acceptance/formula-live.png)<br>R17: the glyphs start **7.879 pt** apart, matching the source. |
+| **Scores**<br>Two columns, one token | [![Earlier translation: `78.781.9`.](docs/screenshots/acceptance/scores-old.png)](docs/screenshots/acceptance/scores-old.png)<br>Earlier translation: `78.781.9`. | [![R17: `78.7` and `81.9` extract separately, **6.55 pt** apart.](docs/screenshots/acceptance/scores-live.png)](docs/screenshots/acceptance/scores-live.png)<br>R17: `78.7` and `81.9` extract separately, **6.55 pt** apart. |
+| **Heatmap**<br>Clipped row label | [![The first cell covers the end of the label](docs/screenshots/acceptance/ax03-before.png)](docs/screenshots/acceptance/ax03-before.png)<br>Replaying the old translation still yields `CrossAttentionFusion1460`. | [![Row label and score are separate](docs/screenshots/acceptance/ax03-live.png)](docs/screenshots/acceptance/ax03-live.png)<br>On a fresh R17 translation of page 6, the label ends **10.39 pt** before the cell. All five crops match the source pixels. |
+| **Citations**<br>Misplaced hotspots | [![Dec 18 v1.0.0 review: green text boxes, red hotspots. **0/3** translated hits per font.](docs/screenshots/acceptance/v100-broken-reference.png)](docs/screenshots/acceptance/v100-broken-reference.png)<br>Dec 18 v1.0.0 review: green text boxes, red hotspots. **0/3** translated hits per font. | [![Local fix, same case: 4 fonts × 3 citations × 3 views. **36/36** target page 50.](docs/screenshots/acceptance/citation-fixed.png)](docs/screenshots/acceptance/citation-fixed.png)<br>Local fix, same case: 4 fonts × 3 citations × 3 views. **36/36** target page 50. |
+
+### What did we test?
+
+The first **20 public PDFs (124 pages)** included 11 arXiv papers on Rust/CUDA, numerical geometry, bioinformatics, statistics, quantitative finance, econometrics, imaging, condensed matter, astronomy, security and software engineering. The other nine were a Python guide, an IRS form, SEC bulletins, FDA and WHO fact sheets, and CDC statistical reports.
+
+R13 translated **24 PDFs (174 pages)** including a FIPS 203 excerpt and three additional samples, then three held-out papers (46 pages). R17 replayed **27 PDFs (220 pages) offline** and freshly translated **five selected pages across three PDFs**.
+
+[Measurements, sources for the first 20 PDFs and screenshot hashes](docs/screenshots/acceptance/measurements.json)
+
+<details>
+<summary><b>More comparisons: pseudocode, scientific notation and grouped headers</b></summary>
+
+| Evidence | What changed and how we checked it |
+| --- | --- |
+| [Pseudocode](docs/screenshots/acceptance/algorithms.png) | R15, ax02 p. 10: all **1,072/1,072** non-space characters across four blocks matched. Maximum drift: 0.03 pt. |
+| [Transposes](docs/screenshots/acceptance/math-r15.png) | R15 kept both transpose marks with their parentheses. Selected equation regions on pp. 2 and 4 had zero pixel difference at 216 dpi. |
+| [Scientific notation](docs/screenshots/acceptance/notation-before-after.png) | Grouping decimal points, multipliers and exponents preserved `1.19×10⁻²`, `8.10×10⁻²` and `79,399` on supp03 p. 6 in R15. No new empty parentheses. |
+| [Broken words](docs/screenshots/acceptance/cholesky.png) | R15 separated the final `y` from `Cholesky`. The word stayed intact when R16 translated the same passage again. |
+| [Spanning cells](docs/screenshots/acceptance/table-before-after.png) | R15 recentered row (E) and restored the final row. Border alerts fell from 37 to 0 across 60 tables in that round’s offline replay. |
+| [Subscripts](docs/screenshots/acceptance/subscript.png) | R15 aligned five init b_g rows to one left edge at 5.98 pt. |
+| [References in tables](docs/screenshots/acceptance/citation-r15.png) | Link rectangles move with the text. R15, sealed-01 p. 10: zero empty targets among 14 internal links. |
+| [Grouped headers](docs/screenshots/acceptance/headers.png) | R17, supp03 p. 7: all five T2T labels fit between the horizontal rules. |
+| [Units and labels](docs/screenshots/acceptance/units.png) | R17, supp03 p. 11: SG appears in the rightmost column of Table 5, separate from the neighboring heading. |
+| [Two score tables](docs/screenshots/acceptance/table-live.png) | R17: 26 + 16 scores matched in value and order in five outputs. Maximum edge difference below 0.000062 pt. |
+| [Search and navigation](docs/screenshots/acceptance/reader-search.png) | R17: four hits per side on p. 6. Label, 1460 and 平衡準確率 pasted separately. Citation click: 6 → 7. Outline click: → 2. |
+
+Triptychs show source, earlier output and later output. See historical examples of [columns](docs/screenshots/acceptance/columns.png), a [W-9 form](docs/screenshots/acceptance/form.png), a [legal index](docs/screenshots/acceptance/legal.png) and the [equation before the faulty reflow](docs/screenshots/acceptance/math-before.png).
+
+</details>
+
+<details>
+<summary><b>Methods, remaining gaps and development notes</b></summary>
+
+- **Dec 18 fixes:** queued and active jobs now protect their profiles from deletion. Four rejected PDFs had left four directories; staging validation left no new residue in the retest. Rebuilding navigation on a 144-page translation matched 115 bookmarks and 2,435 of 2,437 named citations. Two missing markers kept only their source-side links.
+- **R15:** four documents, seven freshly translated pages. **R17:** sealed-03 pp. 5/7 in 125.4 s, supp03 pp. 7/11 in 133.1 s and ax03 p. 6 in 88.8 s. Five outputs means translation, bilingual right side and three alternate fonts, not five translation requests.
+- **R17 offline comparison:** same inputs and checker as the reconstructed `e7b1fb01` baseline. Across 149,835 CJK glyphs, collisions fell 2→0; header shifts 1→0, numeric shifts 5→0 and cell-overlap alerts 3→2. Page streams matched on 215 pages. The other five retained non-space glyph counts and order. No empty targets among 1,606 internal links; not all were clicked.
+- The checker found 66 tables. The 169 pages with no detected table are not verified tables. Of 1,310 numeric candidates, 1,256 matched, 40 were ambiguous and 14 unmatched. Nine algorithm boxes matched 3,053/3,311 characters. Small type, scripts, parentheses, subfigure labels and orphan glyphs still raised alerts. These tests do not measure translation accuracy.
+- **Automation:** 447 Python and 9 Node tests passed. [Fresh-folder setup](docs/screenshots/acceptance/first-start.png) took 60.54 s for 136 packages and 182 assets. A [390 × 844 emulated browser](docs/screenshots/acceptance/reader-mobile.png) paired via the decoded QR and opened p. 6. No physical phone test.
+
+</details>
+
 ## Quick start
 
-1. Download `pdf-bilingual-translator-v1.1.0-windows.zip` from [Releases](https://github.com/Typelin/pdf-bilingual-translator/releases/latest) and extract the entire archive to a writable folder.
+1. Download the latest published Windows ZIP from [Releases](https://github.com/Typelin/pdf-bilingual-translator/releases) and extract the entire archive to a writable folder.
 2. Double-click **`啟動翻譯工具.bat`**. The first launch installs a private Python 3.12 environment and downloads the layout model, fonts and supporting assets. The assets alone are about 350 MB. You do not need Python or PowerShell 7 installed.
 3. Choose a translation service in the browser. Drop in a PDF with selectable text. Try two pages first to check terminology and layout before translating a long paper.
 4. When finished, use **設定 → 關閉服務** or **`關閉翻譯工具.bat`**. Closing the browser tab leaves the service running.
@@ -51,7 +117,7 @@ Actual times depend on the chosen model's throughput, provider load, reasoning-e
 | --- | --- | --- | --- |
 | Short paper (3–7 pages, e.g. IEEE / PhysRev) | ~15–25 s | ~30–60 s | ~7K–13K |
 | Medium spec (56 pages, NIST FIPS 203) | ~48 s | ~6.4 min | ~187K |
-| Long survey paper (144 pages, `arXiv:2303.18223`) | ~1 min | ~15–25 min (measured 23 min) | ~743K |
+| Long survey paper (144 pages, `arXiv:2303.18223`) | 81 s | 1,389.5 s (23 min 10 s) | 742,668 |
 
 **With the glossary on** (same settings): the 56-page FIPS 203 was readable after ~75 s and finished in ~6.9 min with ~237K tokens (+26%). The 144-page paper finished in ~18 min (1,074 s) with ~1.06M tokens, ~269K of them for building the glossary. The two 144-page runs were at different times and the cause of the time difference is not confirmed; the glossary does not make translation faster.
 
@@ -63,26 +129,7 @@ Choose **譯文 PDF** for printing at the original width, or **雙語 PDF** for 
 
 ![FIPS 203 definitions in DFKai-SB, with the download menu showing both PDF formats](docs/screenshots/reader-export.png)
 
-### Read on your phone
-
-On the PC, enable **設定 → 手機連線** on a trusted network. Connect your phone to the same Wi-Fi and scan the QR code. Keep the PC and the service running. Paired devices can browse the library, upload PDFs and download results.
-
-<table>
-<tr>
-<td width="71%" valign="top">
-
-**Desktop library** · Resume a paper at the last page you read.
-
-<img src="docs/screenshots/library-home.png" alt="Library with recent papers, pages, models and usage" width="100%">
-</td>
-<td width="29%" valign="top">
-
-**Phone** · Translation only.
-
-<img src="docs/screenshots/mobile-kai.png" alt="Traditional Chinese definitions from FIPS 203 in a phone-sized browser" width="100%">
-</td>
-</tr>
-</table>
+**Read on your phone:** On the same trusted Wi-Fi, scan the QR under Settings → Mobile connection on the PC. Keep the service running.
 
 ### Paired bilingual search
 

@@ -258,6 +258,8 @@ def test_build_prompt():
     # plain labels are dropped, others become "type"
     assert [d.get("type") for d in items] == ["title", None, None, None, None]
     assert "Paper title: T" in prompt
+    assert "A heading or caption item is structurally separate" in prompt
+    assert "If an item has a non-body type, preserve its own boundary" in prompt
     # glossary deduplicated, first target wins; "IR" only matched inside "their" is dropped
     gl = re.findall(r"^- (.+?) => (.+)$", prompt, re.M)
     assert gl == [("A", "甲"), ("B", "乙"), ("C", "丙")], gl
@@ -406,6 +408,171 @@ def test_concurrency_limit():
     print(f"  concurrency: 6 calls, max in flight {call.max_inflight}")
 
 
+def test_formula_placeholders():
+    from batching import placeholders_match, repair_placeholders
+    assert placeholders_match("if {v1}and {v2}", "若 {v1} 且 {v2}")
+    # Chinese word order may move a formula with its phrase.
+    assert placeholders_match("if {v1}and {v2}", "若 {v2} 則 {v1}")
+    # A duplicated or dropped formula is not accepted, even if every id occurs.
+    assert not placeholders_match("if {v1}and {v2}", "若 {v1} 且 {v1} 和 {v2} {v2}")
+    assert not placeholders_match("if {v1}and {v2}", "若 {v1}")
+    assert not placeholders_match("the matrix {v1}", "矩陣 {v7}")
+    assert repair_placeholders("the matrix {v1} is", "矩陣 {v7} 為") == "矩陣  為 {v1}"
+    assert repair_placeholders("x {v1}", "x {v1}") == "x {v1}"
+    assert repair_placeholders("{v1} a {v2}", "{v1} 甲 {v1}") == "{v1} 甲 {v2}"
+    assert repair_placeholders("{v1} a {v2}", "{v1} 甲 {v2} {v2}") == "{v1} 甲 {v2} "
+    # The same id twice in the source needs only the one occurrence that is missing.
+    fixed = repair_placeholders("x {v1}, y {v1}", "甲 {v1}，乙")
+    assert fixed == "甲 {v1}，乙 {v1}", fixed
+    assert placeholders_match("x {v1}, y {v1}", fixed)
+
+    class Moving(FakeCall):
+        # The first answer moves {v2} into the wrong item; the resend is right.
+        def __call__(self, prompt):
+            content, finish = super().__call__(prompt)
+            if len(self.calls) == 1:
+                content = content.replace("{v2}", "").replace("b{v3}", "b{v3}{v2}")
+            return content, finish
+    call, raw = Moving(), FakeRaw()
+    co = Coalescer(call, raw, concurrency=2, batch_chars=100000, doc_title=None)
+    good = [(0, "plain text", "text")]
+    bad = [(0, "a{v2}", "text"), (1, "b{v3}", "text")]
+    futures = run_concurrently(co, [batch_prompt(good), batch_prompt(bad)])
+    expect_batch_result(futures[0].result(TIMEOUT), good)
+    expect_batch_result(futures[1].result(TIMEOUT), bad)
+    assert call.calls == [3, 2], call.calls
+
+    class Forgetful(FakeCall):
+        # Drops a formula on every attempt, including the resend.
+        def __call__(self, prompt):
+            content, finish = super().__call__(prompt)
+            return content.replace("{v2}", ""), finish
+    call, raw = Forgetful(), FakeRaw()
+    co = Coalescer(call, raw, concurrency=2, batch_chars=100000, doc_title=None)
+    src = [(0, "a{v1} b{v2}", "text")]
+    result = json.loads(run_concurrently(co, [batch_prompt(src)])[0].result(TIMEOUT))
+    # Never guess where the lost formula belongs: the untranslated source keeps
+    # every formula in its real position instead of appending one at the end.
+    assert result[0]["output"] == "a{v1} b{v2}", result
+    assert call.calls == [1, 1, 1], call.calls
+
+    class Stutter(FakeCall):
+        # Repeats a formula but keeps the real one where it was written.
+        def __call__(self, prompt):
+            content, finish = super().__call__(prompt)
+            return content.replace("b{v3}", "b{v3}{v3}"), finish
+    call, raw = Stutter(), FakeRaw()
+    co = Coalescer(call, raw, concurrency=2, batch_chars=100000, doc_title=None)
+    src = [(0, "a{v2} b{v3}", "text")]
+    result = json.loads(run_concurrently(co, [batch_prompt(src)])[0].result(TIMEOUT))
+    # A repeated formula is not silently trimmed either: it might be the
+    # model restating the wrong variable. Source text is the safe fallback.
+    assert result[0]["output"] == "a{v2} b{v3}", result
+    assert call.calls == [1, 1, 1], call.calls
+    print(f"  placeholders: calls {call.calls}")
+
+
+def test_cjk_style_spaces():
+    raw = ("<style id='1'>2.</style> <style id='5'>（封装</style> <style id='9'>金钥</style> "
+           "<style id='13'>检查）</style> <style id='17'>依</style> <style id='22'>第</style> "
+           "<style id='26'>7.2</style> <style id='30'>节</style> <style id='34'>所述</style> "
+           "<style id='38'>检查</style> {v21}<style id='40'>。</style>")
+    got = batching.tighten_cjk_spaces(raw)
+    want = ("<style id='1'>2.</style> <style id='5'>（封装</style><style id='9'>金钥</style>"
+            "<style id='13'>检查）</style><style id='17'>依</style><style id='22'>第</style> "
+            "<style id='26'>7.2</style> <style id='30'>节</style><style id='34'>所述</style>"
+            "<style id='38'>检查</style> {v21}<style id='40'>。</style>")
+    assert got == want, got
+    # Latin spacing and real placeholders are untouched.
+    assert batching.tighten_cjk_spaces("run <style id='1'>ML-KEM</style> <style id='3'>now</style> {v1}") == "run <style id='1'>ML-KEM</style> <style id='3'>now</style> {v1}"
+    assert batching.tighten_cjk_spaces("<style id='1'>检查</style> {v1} <style id='3'>。</style>") == "<style id='1'>检查</style> {v1}<style id='3'>。</style>"
+    assert batching.tighten_cjk_spaces("檢查 <style id='1'> </style>，好") == "檢查，好"
+    print("ok test_cjk_style_spaces")
+
+
+def test_identifier_masking_and_guards():
+    # Single, dotted, underscore, and split-<style> identifiers are masked and restored.
+    s1 = "Run <style id='1'>ML-KEM.</style><style id='2'>Encaps_internal</style>(ek, m) and igl.slim_precompute / flip_patch."
+    m1, mp1 = batching.mask_identifiers(s1)
+    assert "[[ID0]]" in m1 and "[[ID1]]" in m1 and "[[ID2]]" in m1, (m1, mp1)
+    assert "Encaps_internal" not in m1 and "slim_precompute" not in m1 and "flip_patch" not in m1
+    # Adjacent style spans are retained as one reversible protected identifier.
+    assert m1 == "Run [[ID0]](ek, m) and [[ID1]] / [[ID2]].", m1
+    assert mp1["[[ID0]]"] == "<style id='1'>ML-KEM.</style><style id='2'>Encaps_internal</style>"
+    r1, ok1 = batching.restore_identifiers(m1.replace("[[ID1]]", "[[ ID 1 ]]"), mp1)
+    assert ok1 and r1 == s1, (ok1, r1)
+
+    # Collision avoidance when source already contains [[ID0]].
+    s2 = "keep [[ID0]] and run read_csv now"
+    m2, mp2 = batching.mask_identifiers(s2)
+    assert "[[ID0]]" in m2 and "[[ID1]]" in m2 and mp2 == {"[[ID1]]": "read_csv"}, (m2, mp2)
+    assert batching.restore_identifiers(m2, mp2) == (s2, True)
+
+    # URLs are protected; abbreviations, versions and code blocks remain literal.
+    s3 = "See https://www.treasury.gov/a_b.aspx and IRS.gov/EIN, e.g. i.i.d. v.3 Sec.2 <code>foo_bar</code>."
+    m3, mp3 = batching.mask_identifiers(s3)
+    assert m3 == "See [[URL0]] and [[URL1]], e.g. i.i.d. v.3 Sec.2 <code>foo_bar</code>.", m3
+    assert mp3 == {"[[URL0]]": "https://www.treasury.gov/a_b.aspx", "[[URL1]]": "IRS.gov/EIN"}
+    assert batching.restore_identifiers(m3, mp3) == (s3, True)
+
+    # Unbalanced non-style tag boundary must not be collapsed.
+    s4 = "Run <b>foo_</b>bar here"
+    m4, mp4 = batching.mask_identifiers(s4)
+    assert m4 == s4 and mp4 == {}, (m4, mp4)
+
+    # Missing numbers: catches 2553, 6049, 22; accepts comma normalization and ordinals/URLs.
+    assert batching.missing_numbers("Form 8832 or 2553", "Form 8832 或公司") == ["2553"]
+    assert batching.missing_numbers("section 1.6049-5(c)(1) and 22 U.S.C. 288", "法規第 288 條") == ["6049", "22"]
+    assert batching.missing_numbers("1,042 items on the 2nd run https://x.gov/9999", "1042 項，第 2 次") == []
+    assert batching.missing_numbers("foo {v1} bar", "甲 {v1} 乙") == []
+
+    # Section leak: table/short colon labels omit section in prompt; echoed heading triggers retry.
+    tbl = parse(batch_prompt([(0, "For this type of account:", "table")], section="Part II. Certification"))
+    pr, _ = build_prompt([tbl], None)
+    assert "section" not in built_items(pr)[0], built_items(pr)
+    assert batching.section_leaked("For this type of account:", "Part II. Certification", "table", "第二部分. 證明")
+    assert not batching.section_leaked("Part II. Certification", "Part II. Certification", "title", "第二部分. 證明")
+    assert not batching.section_leaked("For this type of account:", "Part II. Certification", "table", "適用於此類帳戶：")
+
+    # End-to-end Coalescer retry: dropped 2553 + mangled [[ID0]] + leaked section all retry cleanly.
+    seen_prompts = []
+
+    class GuardedCall:
+        def __call__(self, prompt):
+            seen_prompts.append(prompt)
+            items = built_items(prompt)
+            out = []
+            for d in items:
+                if len(seen_prompts) == 1:
+                    if d["id"] == 0:
+                        out.append({"id": 0, "output": "執行已遺失"})  # dropped [[ID0]]
+                    elif d["id"] == 1:
+                        out.append({"id": 1, "output": "申報 8832"})  # dropped 2553
+                    else:
+                        out.append({"id": 2, "output": "第二部分. 證明"})  # leaked section
+                else:
+                    if "[[ID0]]" in d["text"]:
+                        out.append({"id": d["id"], "output": "執行 [[ID0]] 完成"})
+                    elif "2553" in d["text"]:
+                        out.append({"id": d["id"], "output": "申報 8832 或 2553"})
+                    else:
+                        out.append({"id": d["id"], "output": "適用於此類帳戶："})
+            return json.dumps(out, ensure_ascii=False), "stop"
+
+    co = Coalescer(GuardedCall(), FakeRaw(), concurrency=2, batch_chars=100000, doc_title=None)
+    p = batch_prompt([
+        (0, "Run flip_patch now", "text"),
+        (1, "Form 8832 or 2553", "text"),
+        (2, "For this type of account:", "text"),
+    ], section="Part II. Certification")
+    res = json.loads(run_concurrently(co, [p])[0].result(TIMEOUT))
+    assert res[0]["output"] == "執行 flip_patch 完成", res
+    assert res[1]["output"] == "申報 8832 或 2553", res
+    assert res[2]["output"] == "適用於此類帳戶：", res
+    assert len(seen_prompts) == 2 and "2553" in seen_prompts[1] and "section" in seen_prompts[1].lower()
+    print("ok test_identifier_masking_and_guards")
+
+
 TESTS = [
     test_parse_real_prompts,
     test_parse_synthetic,
@@ -419,6 +586,9 @@ TESTS = [
     test_unknown_goes_raw,
     test_single_plain_text,
     test_concurrency_limit,
+    test_formula_placeholders,
+    test_cjk_style_spaces,
+    test_identifier_masking_and_guards,
 ]
 
 

@@ -63,10 +63,198 @@ function resetTextLayer(end, layer) {
   layer.classList.remove("selecting");
 }
 
+// PDF.js drops leading spaces and positions each line by its x coordinate.
+// DOM widths reflect browser font substitution and can move a comment by
+// a whole column. Pair textDivs with the same stream that built the layer.
+const codeGrids = new WeakMap();
+function bindGrid(layer, spans, items) {
+  const grid = new WeakMap();
+  codeGrids.set(layer, grid);
+  if (!spans || spans.length !== items.length || spans.some((s, i) => s.textContent !== items[i].str)) return;
+  for (let i = 0; i < items.length; i++) {
+    const { str, transform, dir, width, height } = items[i];
+    if (!str.trim() || dir !== "ltr" || !transform || transform.length !== 6) continue;
+    const [a, b, c, d, left, y] = transform;
+    if (![a, d, left, y, width, height].every(Number.isFinite) || b !== 0 || c !== 0 || a <= 0 || d <= 0) continue;
+    grid.set(spans[i], { str, left, top: -y, width, height });
+  }
+}
+
+function gridSource(page, items) {
+  const stream = page.streamTextContent({ includeMarkedContent: true });
+  return stream.pipeThrough(new TransformStream({
+    transform(chunk, controller) {
+      for (const item of chunk.items) {
+        if (typeof item.str === "string") items.push(item);
+      }
+      controller.enqueue(chunk);
+    },
+  }));
+}
+
+// A gutter is outside the text grid. Confirm a consecutive, right-aligned
+// column before excluding any digits. A continuation row can have no label.
+function codeGutter(rows, pitch, nextCell, prior) {
+  const digits = cell => /^\d{1,6}$/.test(cell.raw);
+  const first = rows[0][0];
+  const start = digits(first) ? first : rows[1][0];
+  if (!digits(start)) return null;
+  // PDF.js may leave the browser's natural width on one-character spans.
+  const edge = start.left + start.raw.length * pitch;
+  const gutter = new Set();
+  let next = Number(start.raw);
+  for (const row of rows) {
+    const cell = row[0];
+    if (cell.left > edge) continue;
+    if (!digits(cell) || cell.raw !== cell.text || Number(cell.raw) !== next ||
+        Math.abs((edge - cell.left) / pitch - cell.raw.length) > 0.12) return null;
+    next++;
+    gutter.add(cell);
+  }
+  // A selection starting at the code, not its number, can still have
+  // three verified labels. Never include the preceding span in the copy.
+  const missingFirst = !digits(first) && prior && /^\d{1,6}$/.test(prior.str) &&
+    Number(prior.str) + 1 === Number(start.raw) && Math.abs(prior.top - first.top) < 0.1 * prior.height &&
+    Math.abs((edge - prior.left) / pitch - prior.str.length) < 0.12 &&
+    Math.abs(prior.width / pitch - prior.str.length) < 0.12;
+  if (gutter.size + Number(!!missingFirst) < 3 || gutter.size < rows.length * 0.6) return null;
+  if (gutter.has(rows.at(-1).at(-1)) &&
+      (!nextCell || Math.abs(nextCell.top - rows.at(-1)[0].top) > nextCell.height * 0.25 || nextCell.left <= edge)) return null;
+  const body = rows.map(row => row[gutter.has(row[0]) ? 1 : 0]).filter(Boolean);
+  const gap = (Math.min(...body.map(c => c.left)) - edge) / pitch;
+  if (gap < 0.8 || gap > 6) return null;
+  return gutter;
+}
+
+// A regular numeric column can also be a table. Require program structure
+// on separate rows, not merely a colon, parentheses or an equals sign.
+function codeStructure(lines, numbered) {
+  const call = /\w\(|\)\s*(?:->|[;{])/;
+  const assignment = /^\s*[\w.\[\]"'-]+\s*[-+*/]?=\s*[^=\s]/;
+  const syntax = /[=<>!]=|^\s*\}|^\s*\w+\s+.+:\s*$/;
+  const structured = lines.filter(line => call.test(line) || syntax.test(line));
+  if (!numbered) return structured.length >= 2 || (structured.length === 1 && lines.some(line => assignment.test(line)));
+  const program = /\)\s*(?:->|[:;{])|^\s*\}|^\s*\w+\s+\w+\(/;
+  if (structured.length >= 2 && lines.some(line => program.test(line))) return true;
+  // Flat configuration listings have no indentation or calls.
+  return lines.some(line => /^\s*\[[\w.-]+\]\s*$/.test(line)) && lines.filter(line => assignment.test(line)).length >= 2;
+}
+
+// Unindented examples need both syntax and independently positioned,
+// aligned inline comments. A fixed-width column alone could be a table.
+function flatExamples(rows, pitch) {
+  if (rows.length < 3) return false;
+  const columns = new Map();
+  let expressions = 0, comments = 0;
+  for (const row of rows) {
+    const first = row[0];
+    if (row.length > 2 || Math.abs(first.left - rows[0][0].left) > 0.1 * pitch) return false;
+    if (/^#/.test(first.raw)) continue;
+    if (row.length === 2) {
+      const note = row[1];
+      if (!/^#\s+\S/.test(note.raw)) return false;
+      const col = Math.round((note.left - first.left) / pitch);
+      if (col < first.raw.length + 2) return false;
+      columns.set(col, (columns.get(col) || 0) + 1);
+      comments++;
+    }
+    if (/^(?:from [\w.]+ import |import \w|[\w.]+\s*=\s*[^=]|[\w.]+[[(]|\d+\s+[-+*/%<>]|\{.+\}\s*[&|])/.test(first.raw)) expressions++;
+  }
+  return expressions >= 2 && comments >= 2 && Math.max(...columns.values()) >= 2;
+}
+
+// Only override native copy on a single, independently measured code grid.
+function copyCode(event) {
+  const sel = window.getSelection();
+  if (event.defaultPrevented || !event.clipboardData || !sel || sel.isCollapsed || sel.rangeCount !== 1) return;
+  const r = sel.getRangeAt(0);
+  const layer = r.startContainer.parentElement?.closest(".textLayer");
+  if (!TEXT_LAYERS.has(layer) || !layer.contains(r.endContainer) || r.startOffset !== 0) return;
+  const grid = codeGrids.get(layer);
+  const rows = [], widths = [];
+  let lineHeight, prior, mono = true;
+  for (const span of layer.querySelectorAll("span:not(.markedContent)")) {
+    if (!span.textContent.trim()) continue;
+    if (!r.intersectsNode(span)) {
+      if (!rows.length) prior = grid?.get(span);
+      continue;
+    }
+    const raw = span.textContent;
+    const text = span.firstChild === r.endContainer ? raw.slice(0, r.endOffset) : raw;
+    if (!text) continue;
+    if (!/^[ -~]+$/.test(raw)) return;
+    mono &&= /monospace/i.test(span.style.fontFamily);
+    const metrics = grid?.get(span);
+    if (grid && metrics?.str !== raw) return;
+    const { left, top, width, height } = metrics ?? span.getBoundingClientRect();
+    if (!(width > 0 && height > 0)) return;
+    lineHeight ??= height;
+    if (Math.abs(height / lineHeight - 1) > 0.12) return;
+    if (raw.length > 1) widths.push(width / raw.length);
+    const prev = rows.at(-1)?.[0];
+    if (!prev || Math.abs(top - prev.top) > height * 0.25) {
+      if (prev && (top < prev.top || top - prev.top > 3.5 * height)) return;
+      rows.push([]);
+    }
+    rows.at(-1).push({ left, top, text, raw });
+  }
+  if (rows.length < 2 || widths.length < 2) return;
+  const pitch = widths.sort((a, b) => a - b)[Math.floor(widths.length / 2)];
+  if (widths.some(w => Math.abs(w / pitch - 1) > (mono ? 0.04 : 0.015))) return;
+  const chars = rows.flat().map(c => c.text).join("").replace(/\s/g, "");
+  if (chars !== sel.toString().replace(/\s/g, "")) return;
+  // The range can end just before the first character on a new row.
+  // In a numbered listing the gutter on that row may already be selected.
+  const nextCell = r.endOffset === 0 ? grid?.get(r.endContainer.parentElement) : null;
+  const gutter = codeGutter(rows, pitch, nextCell, prior);
+  // Some embedded fixed-width fonts are labelled sans-serif. Require extra
+  // evidence: multiple long spans, a verified gutter and a common grid.
+  if (!mono && (!gutter || rows.filter(row => row.some(c => c.raw.length >= 4)).length < 2)) return;
+  const body = rows.map(row => gutter?.has(row[0]) ? row.slice(1) : row);
+  const starts = body.filter(row => row.length).map(row => row[0].left);
+  const base = Math.min(...starts);
+  const flat = !gutter && !starts.some(x => x - base >= 1.75 * pitch);
+  if (flat && !(grid && mono && flatExamples(rows, pitch))) return;
+  const lines = [];
+  for (const row of body) {
+    let line = "";
+    for (const cell of row) {
+      const offset = (cell.left - base) / pitch;
+      const gap = Math.round(offset) - line.length;
+      if (Math.abs(offset - Math.round(offset)) > (mono ? 0.25 : 0.15) || gap < 0 || gap > 80) return;
+      if (line && gap > (gutter ? 8 : 48)) return;
+      line += " ".repeat(gap) + cell.text;
+    }
+    lines.push(line);
+  }
+  if (!flat && !codeStructure(lines, gutter)) return;
+  // A numbered grid already represents empty rows explicitly. For plain
+  // listings require repeated single steps and a consistent vertical grid
+  // before interpreting an exact double step as an empty code row.
+  if (!gutter && mono && rows.length >= 5) {
+    const gaps = rows.slice(1).map((row, i) => row[0].top - rows[i][0].top);
+    const sorted = [...gaps].sort((a, b) => a - b);
+    const singles = sorted.filter(gap => gap < sorted[0] * 1.25);
+    const step = singles[Math.floor(singles.length / 2)];
+    const steps = gaps.map(gap => gap / step);
+    if (step >= lineHeight * 0.8 && step <= lineHeight * 1.65 &&
+        steps.filter(n => Math.abs(n - 1) <= 0.09).length >= 3 &&
+        steps.every(n => Math.abs(n - 1) <= 0.09 || Math.abs(n - 2) <= 0.09)) {
+      for (let i = 0; i < steps.length; i++) {
+        if (steps[i] > 1.5) lines[i + 1] = "\n" + lines[i + 1];
+      }
+    }
+  }
+  const trailing = !gutter && r.endOffset === 0 && /\n$/.test(sel.toString());
+  event.clipboardData.setData("text/plain", lines.join("\n") + (trailing ? "\n" : ""));
+  event.preventDefault();
+}
+
 function watchSelection() {
   if (selectionWatch) return;
   selectionWatch = new AbortController();
   const { signal } = selectionWatch;
+  document.addEventListener("copy", copyCode, { signal });
   let pointerDown = false, prevRange = null;
   document.addEventListener("pointerdown", () => { pointerDown = true; }, { signal });
   document.addEventListener("pointerup", () => { pointerDown = false; TEXT_LAYERS.forEach(resetTextLayer); }, { signal });
@@ -846,6 +1034,8 @@ export class Reader {
           this.origPages[i - 1] = p;
           const vp = p.getViewport({ scale: 1 });
           this.dims[i - 1] = { w: vp.width, h: vp.height };
+        }).catch((e) => {
+          if (this.alive && !/Transport destroyed/i.test(String(e?.message || e))) throw e;
         }));
       }
       await Promise.all(batch);
@@ -1118,7 +1308,12 @@ export class Reader {
   async pageProxy(kind, n) {
     if (kind === "orig") return this.origPages[n - 1];
     if (!this.trans || n > this.trans.numPages) return null;
-    if (!this.transPages[n - 1]) this.transPages[n - 1] = await this.trans.getPage(n);
+    if (!this.transPages[n - 1]) {
+      this.transPages[n - 1] = await this.trans.getPage(n).catch((e) => {
+        if (this.alive && !/Transport destroyed/i.test(String(e?.message || e))) throw e;
+        return null;
+      });
+    }
     return this.transPages[n - 1];
   }
 
@@ -1174,9 +1369,13 @@ export class Reader {
     layer.className = "textLayer";
     el.append(layer);
     try {
-      const tl = new pdfjsLib.TextLayer({ textContentSource: page.streamTextContent({ includeMarkedContent: true }), container: layer, viewport });
+      const items = [];
+      const tl = new pdfjsLib.TextLayer({ textContentSource: gridSource(page, items), container: layer, viewport });
       await tl.render();
-      if (layer.isConnected) addTextLayer(layer);
+      if (layer.isConnected) {
+        bindGrid(layer, tl.textDivs, items);
+        addTextLayer(layer);
+      }
     } catch { layer.remove(); }
     // Canvas and TextLayer don't expose PDF links. Only enable internal
     // destinations, never actions or scripts embedded in a document.
@@ -1207,8 +1406,11 @@ export class Reader {
     if (!Array.isArray(dest)) return;
     const index = Number.isInteger(dest[0]) ? dest[0] : await pdf.getPageIndex(dest[0]);
     if (!this.rows[index]) return;
-    const page = await pdf.getPage(index + 1);
-    if (!this.alive || pdf !== (kind === "orig" ? this.orig : this.trans)) return;
+    const page = await pdf.getPage(index + 1).catch((e) => {
+      if (this.alive && !/Transport destroyed/i.test(String(e?.message || e))) throw e;
+      return null;
+    });
+    if (!page || !this.alive || pdf !== (kind === "orig" ? this.orig : this.trans)) return;
     const el = this.rows[index]?.querySelector(`.page[data-kind="${kind}"]`);
     if (!el) return;
     const vp = page.getViewport({ scale: 1 });
