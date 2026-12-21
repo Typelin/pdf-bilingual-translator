@@ -14,6 +14,23 @@ Windows 10 / 11 x64 · Portable · AGPL-3.0 · [v1.1.0](https://github.com/Typel
 
 ![A technical paper and its Traditional Chinese translation in the dark, side-by-side reader](docs/screenshots/reader-side-by-side-dark.png)
 
+<a id="real-zh-tw-samples"></a>
+## Real zh-TW translation samples
+
+Here are larger crops from real translated PDFs, rather than UI mock text. They show the parts that are easiest to lose in a PDF workflow: algorithm frames, indentation, inline math, superscripts, equations, and table columns. **R17 was the development replay that led to v1.1.0; these images are evidence from those actual outputs, not claims that every historical PDF was translated again after release.** Open the collage or any crop at full size.
+
+[![Traditional Chinese translation showcase: algorithms, Python, equations and a results table](docs/screenshots/translation-showcase.png)](docs/screenshots/translation-showcase.png)
+
+| Real output | What to look at |
+| --- | --- |
+| [![Algorithms 9 and 10](docs/screenshots/examples/algorithms-9-10.png)](docs/screenshots/examples/algorithms-9-10.png) | **FIPS 203, p. 26:** algorithm frames remain code-like; line numbers, nested loops, arrows, hats and subscripts stay aligned while the explanatory sentences become Traditional Chinese. |
+| [![Python class and indentation](docs/screenshots/examples/python.png)](docs/screenshots/examples/python.png) | **Prwatech Python Cheat Sheet, p. 2:** `class`, `def`, `return`, blank lines and 4/8-space indentation remain selectable code on both sides. |
+| [![Inline formulas](docs/screenshots/examples/inline-math.png)](docs/screenshots/examples/inline-math.png) | **FIPS 203:** inline `NTT`, `NTT⁻¹`, hats and equation references stay attached to the surrounding Chinese sentence. |
+| [![Displayed equations](docs/screenshots/examples/equations.png)](docs/screenshots/examples/equations.png) | **Principal-component regression, p. 3:** displayed equations keep bold vectors, transposes, fractions and equation numbers while the surrounding prose is translated. |
+| [![Translated results table](docs/screenshots/examples/results.png)](docs/screenshots/examples/results.png) | **Technical paper, p. 6:** table headers, ranks, decimal values and bold best scores remain in separate columns. |
+
+Source documents: [NIST FIPS 203](https://csrc.nist.gov/pubs/fips/203/final), [Prwatech Python Cheat Sheet](https://prwatech.in/wp-content/uploads/2026/10/prwatech-python-cheat-sheet.pdf), [A Note on the Variance in Principal Component Regression](https://arxiv.org/abs/2301.01543), [the ax03 technical paper](https://arxiv.org/abs/2612.18528), and the [R17 acceptance measurements with source URLs and hashes](docs/screenshots/acceptance/measurements.json).
+
 ## From v1.0.0 to v1.1.0: code, equations, tables and citations
 
 I built this open-source reader so I could work with a paper’s code, equations and data while reading it in Traditional Chinese. The first release could show two pages side by side. Then I noticed that **indentation visible on the page could disappear on paste**. That changed how I test a PDF: copy the code, extract the numbers and follow the citations.

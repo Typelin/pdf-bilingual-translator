@@ -14,6 +14,23 @@ Windows 10 / 11 x64 · 可攜式 · AGPL-3.0 · [v1.1.0](https://github.com/Type
 
 ![深色模式下左右對照英文論文與繁體中文譯文](docs/screenshots/reader-side-by-side-dark.png)
 
+<a id="繁中實翻範例"></a>
+## 繁中實翻範例
+
+下面是實際翻譯 PDF 的高清局部，不是 UI 假文字。刻意挑出最容易在 PDF 流程中跑掉的內容：演算法框、程式碼縮排、行內公式、上下標、展示公式，以及表格欄位。**R17 是通往 v1.1.0 的開發驗收輪次；這些圖證明當時的實際輸出，不宣稱所有歷史 PDF 都在正式版發布後重新翻過。** 點合圖或任一局部可看原尺寸。
+
+[![繁中實翻展示：演算法、Python、公式與結果表格](docs/screenshots/translation-showcase.png)](docs/screenshots/translation-showcase.png)
+
+| 實際輸出 | 可以看什麼 |
+| --- | --- |
+| [![Algorithm 9、10 演算法框](docs/screenshots/examples/algorithms-9-10.png)](docs/screenshots/examples/algorithms-9-10.png) | **FIPS 203，第 26 頁：** 演算法框保留程式碼感；行號、巢狀迴圈、箭頭、帽號與下標維持對齊，框外說明句則翻成繁中。 |
+| [![Python 類別與縮排](docs/screenshots/examples/python.png)](docs/screenshots/examples/python.png) | **Prwatech Python 速查表，第 2 頁：** `class`、`def`、`return`、空行，以及 4／8 格縮排在兩側都仍是可選取的程式碼。 |
+| [![行內公式](docs/screenshots/examples/inline-math.png)](docs/screenshots/examples/inline-math.png) | **FIPS 203：** 行內的 `NTT`、`NTT⁻¹`、帽號與公式編號，會跟著繁中文句保持正確位置。 |
+| [![展示公式](docs/screenshots/examples/equations.png)](docs/screenshots/examples/equations.png) | **主成分迴歸，第 3 頁：** 粗體向量、轉置、分數線與公式編號保留，周圍說明翻成繁中。 |
+| [![翻譯後的結果表格](docs/screenshots/examples/results.png)](docs/screenshots/examples/results.png) | **技術論文，第 6 頁：** 表頭、排名、小數值與粗體最佳分數仍各在自己的欄位。 |
+
+來源文件：[NIST FIPS 203](https://csrc.nist.gov/pubs/fips/203/final)、[Prwatech Python Cheat Sheet](https://prwatech.in/wp-content/uploads/2026/10/prwatech-python-cheat-sheet.pdf)、[A Note on the Variance in Principal Component Regression](https://arxiv.org/abs/2301.01543)、[ax03 技術論文](https://arxiv.org/abs/2612.18528)，以及含原始 URL 與檔案指紋的 [R17 驗收量測資料](docs/screenshots/acceptance/measurements.json)。
+
 ## 從 v1.0.0 到 v1.1.0：程式碼、公式、表格與引用的前後對照
 
 我做這個開源工具，是想一邊讀繁中譯文，一邊直接用裡面的程式、公式和數據。初版已經可以左右對照。後來我發現，**畫面上看得到縮排，不代表貼上後還有縮排**。這成了我驗收 PDF 的方式：把它複製出來、逐欄讀回，再點一次引用。
