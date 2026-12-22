@@ -1,0 +1,67 @@
+# Validation notes
+
+[繁體中文](validation.zh-TW.md) · [Back to README](../README.md)
+
+How each repair was measured, what the results were and what is still uncovered. Figures come from development builds before 1.1.0 unless noted; the accent figures come from 1.1.1. Full numbers and image hashes are in [measurements.json](screenshots/acceptance/measurements.json).
+
+## Test documents
+
+- **First acceptance run**: 20 public PDFs, 124 pages. Eleven arXiv papers plus a Python cheat sheet, IRS form, SEC bulletins, FDA and WHO documents, and CDC tables. Compared page by page, all 20 failed, with 357 defects: 52 blocking, 147 major and 158 minor.
+- **Development set**: adds a FIPS 203 excerpt, IRS tax instructions, *Rust vs. C for Python Libraries* and *NePO*, for 24 documents and 174 pages, all translated live.
+- **Held-out set**: *Attention Is All You Need*, *Identity Mappings in Deep Residual Networks* and *BERT*, 46 pages, translated last. `78.781.9` turned up in the BERT paper; the page was translated again after the fix.
+- **Offline regression**: the translations of those 27 documents, 220 pages, used to compare output before and after code changes.
+
+The 357 defects have not been recounted by hand to the same standard, so there is no "percentage fixed" figure.
+
+## Main results
+
+| Item | Test | Result |
+| --- | --- | --- |
+| Adjacent scores | BERT p. 7, 42 scores in two tables, compared in 5 outputs | All values and their order match; 78.7 and 81.9 are 6.55 pt apart |
+| Table rules | 60 tables rerun offline | Alerts for text crossing a rule: 37 → 0 |
+| Caption position | Three tables on one page, 4 fonts | Within 0.001 pt of each table's center |
+| Superscript spacing | Distance between the starts of ℝ and its superscript H | 7.879 pt, same as the source |
+| Accent matching | 50 older translations, 367 pages | 37 hats fixed on 13 pages; a second run changed nothing |
+| Algorithms | *A Note on Robust Biarc Computation* p. 10, 4 boxes | All 1,072 characters matched; largest shift 0.03 pt |
+| Citation links | 4 fonts × 3 citations × 3 positions | 36/36 reach the right page; 1.0.0 scored 0/3 per font in the translation |
+| Copying code | Same Python passage, same Chromium build | 1.0.0 output doesn't parse; `ast.parse` accepts the fixed output |
+
+The 5 outputs are the translated PDF, the right side of the bilingual PDF, and the DFKai-SB, Microsoft JhengHei and PMingLiU versions. They are not five separate translations.
+
+## Offline regression
+
+The same 220 pages before and after the last round of layout fixes:
+
+| Check | Before | After |
+| --- | --- | --- |
+| Chinese glyph collisions (149,835 glyphs) | 2 | 0 |
+| Shifted table headers | 1 | 0 |
+| Numbers in the wrong column | 5 | 0 |
+| Overlapping cell alerts | 3 | 2 |
+
+Of 1,310 candidate numbers, 1,256 matched, 40 were ambiguous and 14 had no match. All 1,606 internal links have a target, but they were not all clicked.
+
+## Image comparisons
+
+Three-part images show the source, an earlier output and a later output, from left to right.
+
+- Math: [before reflow](screenshots/acceptance/math-before.png), [transposes](screenshots/acceptance/math-r15.png), [scientific notation](screenshots/acceptance/notation-before-after.png), [subscripts and size](screenshots/acceptance/subscript.png), [algorithms](screenshots/acceptance/algorithms.png)
+- Tables: [spanning cells](screenshots/acceptance/table-before-after.png), [two-level headers](screenshots/acceptance/headers.png), [units and short labels](screenshots/acceptance/units.png), [two leaderboards](screenshots/acceptance/table-live.png), heatmap [before](screenshots/acceptance/ax03-before.png) and [after](screenshots/acceptance/ax03-live.png)
+- Text and links: [multi-column paper](screenshots/acceptance/columns.png), [split English word](screenshots/acceptance/cholesky.png), [citations in tables](screenshots/acceptance/citation-r15.png), [W-9 form](screenshots/acceptance/form.png), [legal index](screenshots/acceptance/legal.png)
+- Reader: [search and navigation](screenshots/acceptance/reader-search.png), [code source page](screenshots/acceptance/code-reader.png), [phone size](screenshots/acceptance/reader-mobile.png), [first start](screenshots/acceptance/first-start.png)
+
+## Automated tests and installation
+
+- 1.1.1: 459 Python tests, 453 passed and 6 skipped because optional samples were missing (30 are skipped in a clean checkout without the test PDFs). All 9 Node copy tests passed.
+- Installing into a new folder took 60.54 s for 136 packages and 182 asset files. Your time depends on your connection.
+- Updating from 1.1.0 to 1.1.1 in the app: the tab reconnected by itself, and the library documents had the same hashes as before the update.
+- The phone layout was tested in a browser emulating 390 × 844, not on a physical phone.
+
+## Not covered
+
+- The 169 pages where no table was detected don't count as passing the table checks.
+- Of 3,311 characters in 9 algorithm boxes, 3,053 were matched.
+- The offline run still raises alerts for small text, scripts, empty parentheses and stray glyphs.
+- A sentence that spans two lines in a table cell can be split before translation. One known case is the HOLD pin on page 6 of the MR60BHA2 datasheet, where 1.1.1 still adds a redundant 「此裝置」 ("this device").
+- Fractions already scrambled before 1.1.1 can't be restored by reopening the document. Translate those pages again.
+- These tests check layout and interaction. They don't evaluate the meaning of the translation.
