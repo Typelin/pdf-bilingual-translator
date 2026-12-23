@@ -1382,6 +1382,8 @@ def _keep_algorithm_boxes(boxes, lines, rect, as_box):
 
 
 SUBFIG_LABEL = re.compile(r"^\(\s*(?:[a-zA-Z]|i{1,3}|iv|vi{0,3}|ix|x|\d{1,2})\s*\)$")
+# Word sets the labels of figures side by side as one line padded with spaces.
+SUBFIG_ROW = re.compile(r"^\([A-Za-z]\)(?:\s{4,}\([A-Za-z]\))+$")
 
 
 def _keep_subfig_labels(boxes, lines, rect, as_box):
@@ -1398,7 +1400,7 @@ def _keep_subfig_labels(boxes, lines, rect, as_box):
     extra = []
     for l in lines:
         t = l[4].strip()
-        if not SUBFIG_LABEL.match(t):
+        if not SUBFIG_LABEL.match(t) and not SUBFIG_ROW.match(t):
             continue
         # Require horizontal separation from neighbouring lines on the same row
         # so an inline fragment in running prose is never pinned.
@@ -1413,7 +1415,9 @@ def _keep_subfig_labels(boxes, lines, rect, as_box):
             continue
         if any(_inside(l, r) for r in existing_iso):
             continue
-        extra.append(as_box((l[0] - 0.5, l[1] - 0.3, l[2] + 0.5, l[3] + 0.3), "isolate_formula"))
+        # A row of labels is wide: kept tight, it cannot reach into the caption below.
+        extra.append(as_box(_pin(l) if SUBFIG_ROW.match(t) else (l[0] - 0.5, l[1] - 0.3, l[2] + 0.5, l[3] + 0.3),
+                            "isolate_formula"))
     return list(boxes) + extra
 
 
@@ -1444,6 +1448,80 @@ def _trim_heading_overlap(boxes, lines, rect, as_box):
                         r[3] = new_y1
                         changed = True
         out.append((tuple((64, float(v)) for v in r), item[1], item[2]) if changed else item)
+    return out
+
+
+def _release_body_row(boxes, glyphs, rect):
+    """End a heading box at its own baseline when prose follows without a gap.
+
+    The engine rounds a box outwards by up to 2 pt and gives a glyph to the
+    heading first. With a run-in subsection the box then takes the part of the
+    first body line below it, up to its right edge, even inside a word.
+    """
+    if not glyphs:
+        return boxes
+    rects = [rect(b) for b in boxes]
+    prose = [rects[i] for i, b in enumerate(boxes) if b[2] in ("plain text", "paragraph", "text")]
+    out = list(boxes)
+    for i, item in enumerate(boxes):
+        if item[2] != "title":
+            continue
+        r = rects[i]
+        near = [g for g in glyphs if r[0] <= g[0] <= r[2] and r[1] < g[2] and g[1] < r[3] + 2]
+        own = [g for g in near if g[2] <= r[3] + 0.01]
+        below = [g for g in near if g[2] > r[3] + 0.01 and (g[1] + g[2]) / 2 > r[3]
+                 and any(b[0] - 1 <= g[0] <= b[2] and b[1] <= (g[1] + g[2]) / 2 <= b[3] for b in prose)]
+        if not own or not below:
+            continue
+        bottom = max(g[2] for g in own) + 0.1
+        # Every glyph under the heading must belong to prose: a second heading
+        # row that the detector cut keeps its place in the heading.
+        if bottom < r[3] and len(below) + len(own) == len(near):
+            out[i] = (tuple((c[0], float(v)) for c, v in zip(item[0], (r[0], r[1], r[2], bottom))),
+                      item[1], item[2])
+    return out
+
+
+def split_title_block(page, boxes):
+    """Give each centered author or affiliation row above the abstract its own box.
+
+    One box for the whole block makes one paragraph of it, so names, several
+    affiliations and addresses run together. The rows count as a block when all
+    are centered on the page and their left edges are ragged.
+    """
+    lines = page_lines(page)
+    glyphs = page_glyphs(page)
+    middle = page.rect.width / 2
+    out = []
+    for item in boxes:
+        r = [c[1] for c in item[0]]
+        if item[2] != "plain text" or r[3] > 0.42 * page.rect.height or abs((r[0] + r[2]) / 2 - middle) > 12:
+            out.append(item)
+            continue
+        rows = []
+        for l in sorted((l for l in lines if _inside(l, r, 3.0)), key=lambda l: (l[1] + l[3]) / 2):
+            if rows and (l[1] + l[3]) / 2 - (rows[-1][1] + rows[-1][3]) / 2 < 0.5 * (l[3] - l[1]):
+                rows[-1] = _union([rows[-1], l])
+            else:
+                rows.append(list(l[:4]))
+        if (len(rows) < 2 or any(abs((q[0] + q[2]) / 2 - middle) > 4 for q in rows)
+                or min(abs(a[0] - b[0]) for a, b in zip(rows, rows[1:])) < 8):
+            out.append(item)
+            continue
+        cut = []
+        for q in rows:
+            own = [g for g in glyphs if q[0] - 1 <= g[0] <= q[2] and q[1] < (g[1] + g[2]) / 2 < q[3]]
+            if not own:
+                break
+            em = max(g[3] for g in own)
+            base = max(g[2] for g in own if g[3] > 0.8 * em)
+            # The engine widens a box upwards by 1 pt and downwards by 2 pt.
+            cut.append(((64, float(q[0] - 0.5)), (64, float(base - em + 0.4)),
+                        (64, float(q[2] + 0.5)), (64, float(base + 0.1))))
+        if len(cut) == len(rows):
+            out.extend((c, item[1], item[2]) for c in cut)
+        else:
+            out.append(item)
     return out
 
 
@@ -1599,17 +1677,26 @@ def _pin_table_values(boxes, lines, words, rect, as_box, rules=None):
                 if (KEEP.search(t) and not is_sentinel) or not (re.search(r"\d", t) or LEADER_WORD.match(t) or is_sentinel):
                     break
                 tail.append(w)
-            if tail and len(tail) < len(ws):
-                tail_x0 = min(w[0] for w in tail)
-                prev_w = ws[len(ws) - len(tail) - 1]
+            # The whole run of values first. When its gap is only a word space the
+            # label itself ends in a code, e.g. `Kirin 980 (2xA76@2.6GHz) 0.067`:
+            # then the values begin further right, where other rows have theirs.
+            for size in range(len(tail), 0, -1):
+                if size == len(ws):
+                    continue
+                run = tail[:size]
+                tail_x0 = min(w[0] for w in run)
+                prev_w = ws[len(ws) - size - 1]
                 # Require a clear column gutter before pinning a trailing numeric token.
                 # Tight prose spaces (e.g. `Schaefer 2015]`, `Slit-Saddle 5K`) belong to
                 # the label itself; an isolate_formula box placed ~1.6pt after the word
                 # lets the engine swallow the word's last letter into the frozen box.
                 # Use the local word height rather than a vertically-shifted union line height.
-                local_h = min(l[3] - l[1], max(prev_w[3] - prev_w[1], min(w[3] - w[1] for w in tail)))
-                if tail_x0 - prev_w[2] >= max(4.5, 0.7 * local_h):
-                    pins.append((tail_x0, l[1], max(w[2] for w in tail), l[3], ""))
+                local_h = min(l[3] - l[1], max(prev_w[3] - prev_w[1], min(w[3] - w[1] for w in run)))
+                gap = tail_x0 - prev_w[2]
+                aligned = sum(abs(k[0] - tail_x0) < 1.0 and abs(k[1] - l[1]) > local_h for k in keep) >= 2
+                if gap >= max(4.5, 0.7 * local_h) if size == len(tail) else aligned and gap >= max(4.5, 0.45 * local_h):
+                    pins.append((tail_x0, l[1], max(w[2] for w in run), l[3], ""))
+                    break
         headers = _metric_headers(box, words, rules)
         if headers:
             pins = [l for l in pins if not any(_inside(l, h, .5) for h in headers)]
@@ -1957,6 +2044,54 @@ def _cluster_coords(vals, tol=2.0):
     return [sum(g) / len(g) for g in groups]
 
 
+def stacked_headers(page, boxes, lines):
+    """One box for a table header set on two or three centered rows of one cell.
+
+    Read row by row, `Number of` / `parameters` becomes two translations in
+    English word order. The rows belong together when the rules around them
+    hold nothing else.
+    """
+    if not lines or page.rotation or not any(b[2] == "table" for b in boxes):
+        return boxes
+    import table_cells
+    rules, vrules = table_cells.ruled_lines(page)
+    extra = []
+    for item in boxes:
+        if item[2] != "table":
+            continue
+        box = [c[1] for c in item[0]]
+        inside = [l for l in lines if _inside(l, box)]
+        for first in inside:
+            h = first[3] - first[1]
+            mid = (first[0] + first[2]) / 2
+            top = max((y for x0, x1, y in rules if x0 - 1 <= mid <= x1 + 1 and y <= first[1] + 0.3 * h), default=None)
+            bottom = min((y for x0, x1, y in rules if x0 - 1 <= mid <= x1 + 1 and y >= first[3] - 0.3 * h), default=None)
+            if top is None or bottom is None or not 1.6 * h < bottom - top < 5 * h or top > box[1] + h:
+                continue
+            sides = [x for x, y0, y1 in vrules if y0 <= top + 2 and y1 >= bottom - 2]
+            left = max((x for x in sides if x < first[0]), default=None)
+            right = min((x for x in sides if x > first[2]), default=None)
+            if left is None and right is None:
+                continue
+            left, right = box[0] - 2 if left is None else left, box[2] + 2 if right is None else right
+            cell = sorted((l for l in inside if left < (l[0] + l[2]) / 2 < right and top < (l[1] + l[3]) / 2 < bottom),
+                          key=lambda l: l[1])
+            if cell[0] is not first or not 2 <= len(cell) <= 3 or not all(KEEP.search(l[4]) for l in cell):
+                continue
+            if any(l[0] < left - 1 or l[2] > right + 1 or abs(l[0] + l[2] - first[0] - first[2]) > 4
+                   or abs((l[3] - l[1]) - h) > 0.15 * h for l in cell):
+                continue
+            if any(not 0.8 * h < b[1] - a[1] < 1.4 * h for a, b in zip(cell, cell[1:])):
+                continue
+            # A capital or a digit starts a label of its own.
+            if any(not l[4].strip()[0].islower() for l in cell[1:]):
+                continue
+            r = _union(cell)
+            extra.append((tuple((64, float(v)) for v in (r[0] - 0.5, r[1] - 0.3, r[2] + 0.5, r[3] + 0.3)),
+                          TEXT_SCORE, "plain text"))
+    return list(boxes) + extra
+
+
 def _ruled_prose_cells(box, lines, rules, vrules, as_box):
     """Split ruled multi-line prose/bullet tables into per-cell boxes.
 
@@ -2121,7 +2256,8 @@ def correct(boxes, blocks, lines=None, rules=None, glyphs=None, code=None, words
     out = cover_glyphs(out, glyphs, rect, as_box) if glyphs and fixes.on("coverglyphs") else out
     if fixes.on("footnotes"):
         out = _split_footnote_runs(out, lines, rect, as_box, glyphs, page_height)
-    return _trim_heading_overlap(out, lines, rect, as_box)
+    out = _trim_heading_overlap(out, lines, rect, as_box)
+    return _release_body_row(out, glyphs, rect) if fixes.on("headingbounds") else out
 
 
 def _correct_lists(boxes, blocks, lines, rect, as_box):
@@ -2428,9 +2564,13 @@ def patch() -> None:
             boxes = correct(boxes, src.get_text("blocks"), plines, page_rules(src), page_glyphs(src),
                             code_lines(src), src.get_text("words"), bullet_marks(src), src.rect.height,
                             header_cache[key], page_vrules(src))
+            if fixes.on("tablevalues"):
+                boxes = stacked_headers(src, boxes, plines)
             boxes = _protect_vector_plots(src, boxes, plines)
             boxes = _protect_inverted_badges(src, boxes, plines)
             boxes = _trim_watermark_overlap(src, boxes, plines)
+            if page.page_number == 0 and not src.rotation and fixes.on('headingbounds'):
+                boxes = split_title_block(src, boxes)
             if fixes.on('legalindex'):
                 import legal_pre_layout
                 try:
@@ -2441,6 +2581,7 @@ def patch() -> None:
                 import heading_bounds
                 try:
                     boxes = heading_bounds.clean_boxes(src, boxes)
+                    boxes = heading_bounds.add_missing(src, boxes)
                 except (RuntimeError, ValueError, TypeError, KeyError, IndexError):
                     pass
             if fixes.on('prosebounds'):

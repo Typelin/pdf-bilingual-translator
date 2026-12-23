@@ -52,8 +52,11 @@ Three-part images show the source, an earlier output and a later output, from le
 
 ## Automated tests and installation
 
+- 1.1.2: 489 Python tests, 483 passed and 6 skipped because optional samples were missing. The 15 batching checks and 9 Node copy tests also passed.
+- 1.1.2 layout compared with 1.1.1 on 79 pages of three sample files: text moved on 4 pages, all from the citation comma and table name fixes; title boxes on some pages end 1–4 pt higher. The translations were mock data, so this covers layout only.
 - 1.1.1: 459 Python tests, 453 passed and 6 skipped because optional samples were missing (30 are skipped in a clean checkout without the test PDFs). All 9 Node copy tests passed.
 - Installing into a new folder took 60.54 s for 136 packages and 182 asset files. Your time depends on your connection.
+- Updating from 1.1.1 to 1.1.2 in the app was tested in an isolated folder with a local update feed. Download, verification, replacement and restart succeeded, the library document was kept, and every program file matched the ZIP. The test used a candidate ZIP built before the release.
 - Updating from 1.1.0 to 1.1.1 in the app: the tab reconnected by itself, and the library documents had the same hashes as before the update.
 - The phone layout was tested in a browser emulating 390 × 844, not on a physical phone.
 
@@ -63,5 +66,7 @@ Three-part images show the source, an earlier output and a later output, from le
 - Of 3,311 characters in 9 algorithm boxes, 3,053 were matched.
 - The offline run still raises alerts for small text, scripts, empty parentheses and stray glyphs.
 - A sentence that spans two lines in a table cell can be split before translation. One known case is the HOLD pin on page 6 of the MR60BHA2 datasheet, where 1.1.1 still adds a redundant 「此裝置」 ("this device").
+- The comma after a citation belongs to the original citation mark. When the translation changes the word order, it can end up in the middle of a clause.
+- A longer translated name in a narrow table cell is set smaller, and the subscript of an inline formula can wrap to the start of the next line.
 - Fractions already scrambled before 1.1.1 can't be restored by reopening the document. Translate those pages again.
 - These tests check layout and interaction. They don't evaluate the meaning of the translation.

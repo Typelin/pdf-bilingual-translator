@@ -23,7 +23,7 @@ FONTS = {
     "ming": ("新細明體", "mingliu.ttc", 1),
 }
 FONT_DIR = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts"
-LAYOUT_VERSION = 12
+LAYOUT_VERSION = 13
 # Earlier builds offered YaHei, whose glyph shapes follow mainland standards.
 ALIASES = {"yahei": "jhenghei"}
 
@@ -292,10 +292,14 @@ def _black_heading_tokens(spans, target):
                     yield c['origin']
 
 
+def _compact(spans):
+    return ''.join(''.join(s['text'] for s in spans).split())
+
+
 def emphasis(source, page, rows):
     """Match whole lines and explicitly delimited lead-ins on a unique baseline."""
     bold, rules, black = [], {}, set()
-    candidates = []
+    candidates, kept = [], []
     for block in page.get_text('rawdict', flags=0)['blocks']:
         for line in block.get('lines', []):
             if line['dir'] != (1.0, 0.0):
@@ -304,6 +308,8 @@ def emphasis(source, page, rows):
                 s['text'] = ''.join(c['c'] for c in s['chars'])
             if any(cjk(ord(ch)) for s in line['spans'] for ch in s['text']):
                 candidates.append(line)
+            else:
+                kept.append((_compact(line['spans']), line))
     src_lines = list(lines(source, fitz.TEXT_COLLECT_STYLES))
     for line in src_lines:
         spans = [s for s in line["spans"] if s["text"].strip()]
@@ -317,7 +323,9 @@ def emphasis(source, page, rows):
         size = max(s["size"] for s in spans)
         x, y = spans[0]["origin"]
         cx = (line["bbox"][0] + line["bbox"][2]) / 2
-        near = [l for l in candidates if (abs(l["bbox"][0] - x) < size
+        # A heading made of names only (`2. TACOTRON2`) has no translated character.
+        same = _compact(spans) if heavy else ''
+        near = [l for l in candidates + [l for text, l in kept if text and text == same] if (abs(l["bbox"][0] - x) < size
                 or abs((l["bbox"][0] + l["bbox"][2]) / 2 - cx) < size * 2.5)
                 and abs(l["spans"][0]["origin"][1] - y) < 0.75 * size
                 and abs(max(s["size"] for s in l["spans"]) - size) < size * .25]
@@ -421,7 +429,9 @@ def centered_shifts(source, page):
     right_margin = rights[max(0, int(len(rights) * 0.9) - 1)]
     target_lines = list(lines(page))
     shifts = _table_caption_shifts(source, page, src_lines, target_lines)
-    tr_lines = [l for l in target_lines if any(any(cjk(ord(ch)) for ch in s["text"]) for s in l["spans"])]
+    # A quote mark alone (`Noah’s`) does not make a line a translated one.
+    tr_lines = [l for l in target_lines
+                if any("\u3400" <= ch <= "\u9fff" for s in l["spans"] for ch in s["text"])]
     used = set()
 
     def alone_on_row(target, pool):
@@ -471,8 +481,11 @@ def centered_shifts(source, page):
                 continue
             if tx0 + dx < max(24.0, g["x0"] - 20.0) or tx1 + dx > min(pw - 24.0, g["x1"] + 20.0):
                 continue
-            # Convert top-down bbox to PDF bottom-up coordinates with small vertical margin.
-            shifts.append((tx0 - 4.0, ph - ty1 - 4.0, tx1 + 4.0, ph - ty0 + 4.0, dx, 0))
+            # Glyph origins of this line, bottom-up. The line box of a CJK font reaches
+            # into the next line, whose first superscript must stay where it is.
+            em = max(s["size"] for s in tl["spans"])
+            base = max(s["origin"][1] for s in tl["spans"] if s["size"] > 0.8 * em)
+            shifts.append((tx0 - 4.0, ph - base - 0.3 * em, tx1 + 4.0, ph - base + 0.6 * em, dx, 0))
             used.add(i)
     return shifts
 

@@ -25,6 +25,8 @@ from dataclasses import dataclass
 
 import pymupdf
 
+import glyph_keys
+
 import text_order as _to
 
 
@@ -164,6 +166,32 @@ def _is_real_table(source_page, tx0: float, ty0: float, tx1: float, ty1: float, 
             if curves >= 3:
                 return False
     return True
+
+
+def ruled_lines(page):
+    """Horizontal (x0, x1, y) and vertical (x, y0, y1) rules, pieces joined.
+
+    Word draws the border of every cell on its own, so one printed rule is a
+    row of short pieces with a small square at each crossing.
+    """
+    def join(pieces):
+        out = []
+        for at, lo, hi in sorted(pieces):
+            near = [r for r in out if at - r[0] <= 0.8 and lo <= r[2] + 1.7 and hi >= r[1] - 1.7]
+            if near:
+                near[-1][1], near[-1][2] = min(near[-1][1], lo), max(near[-1][2], hi)
+            else:
+                out.append([at, lo, hi])
+        return out
+
+    flat, upright = [], []
+    for dr in page.get_drawings():
+        r = dr["rect"]
+        if r.height <= 2.5 and r.width >= 4.0:
+            flat.append((0.5 * (r.y0 + r.y1), r.x0, r.x1))
+        elif r.width <= 2.5 and r.height >= 4.0:
+            upright.append((0.5 * (r.x0 + r.x1), r.y0, r.y1))
+    return [(lo, hi, y) for y, lo, hi in join(flat)], [(x, lo, hi) for x, lo, hi in join(upright)]
 
 
 def infer_tables(source_page) -> list[TableGrid]:
@@ -1797,11 +1825,10 @@ def _apply_per_glyph_transforms(data: bytes, page_height: float, transforms: lis
         return data, 0
 
     def _find(ox: float, oy: float):
-        for ax in (0.0, -0.1, 0.1, -0.2, 0.2):
-            for ay in (0.0, -0.1, 0.1, -0.2, 0.2):
-                hit = lookup.get((round(ox + ax, 1), round(oy + ay, 1)))
-                if hit is not None:
-                    return hit
+        for key in glyph_keys.near(ox, oy):
+            hit = lookup.get(key)
+            if hit is not None:
+                return hit
         return None
 
     # Parse BT ... ET blocks cleanly using simple regex matching typical BabelDOC/PyMuPDF shows.
@@ -1994,3 +2021,70 @@ def fix_page(data: bytes, source_page, target_page, *, moved_out: list | None = 
     if edits and moved_out is not None and moved:
         moved_out.extend(moved)
     return updated, edits, unresolved
+
+
+def center_ruled_labels(data: bytes, source_page, target_page) -> tuple[bytes, int]:
+    """Re-center a shorter translated label in a cell that infer_tables did not see.
+
+    Word draws the rules of a table cell by cell, so narrow columns have no rule
+    long enough for the grid. The cell is measured directly: a rule right above,
+    vertical rules at the sides (or the end of that rule), one source line set
+    in its middle, and one translated line starting where the source did.
+    """
+    if source_page is None or not data or b"BT" not in data:
+        return data, 0
+    flat, upright = [], []
+    for dr in source_page.get_drawings():
+        r = dr["rect"]
+        if r.width >= 12.0 and r.height <= 2.5:
+            flat.append((r.x0, r.x1, 0.5 * (r.y0 + r.y1)))
+        elif r.height >= 8.0 and r.width <= 2.5:
+            upright.append((0.5 * (r.x0 + r.x1), r.y0, r.y1))
+    if not flat or not upright:
+        return data, 0
+    grids = infer_tables(source_page)
+    words = [w for w in source_page.get_text("words")]
+    glyphs = [g for g in _target_glyphs(target_page) if g["ch"].strip()]
+    moves, seen = [], set()
+    for x0, x1, y in flat:
+        first = [w for w in words if x0 - 1.0 <= 0.5 * (w[0] + w[2]) <= x1 + 1.0 and 0 < 0.5 * (w[1] + w[3]) - y < 14.0]
+        if not first:
+            continue
+        cy = 0.5 * (first[0][1] + first[0][3])
+        em = first[0][3] - first[0][1]
+        if any(t.x0 - 2 <= 0.5 * (x0 + x1) <= t.x1 + 2 and t.y0 - 2 <= cy <= t.y1 + 2 for t in grids):
+            continue
+        sides = [v[0] for v in upright if v[1] - 1 <= cy <= v[2] + 1]
+        left = max([v for v in sides if v <= x0 + 1.5], default=None)
+        right = min([v for v in sides if v >= x1 - 1.5], default=None)
+        # At least one side must be ruled; the other may end with the rule above.
+        left = x0 if left is None or x0 - left > 2.0 else left
+        right = x1 if right is None or right - x1 > 2.0 else right
+        if not any(abs(v - e) < 0.1 for v in sides for e in (left, right)):
+            continue
+        if any(left + 2.0 < v < right - 2.0 for v in sides):
+            continue
+        row = [w for w in words if left < 0.5 * (w[0] + w[2]) < right and abs(0.5 * (w[1] + w[3]) - cy) < 0.3 * em]
+        sx0, sx1 = min(w[0] for w in row), max(w[2] for w in row)
+        if sx0 < left - 0.5 or sx1 > right + 0.5 or abs((sx0 + sx1) - (left + right)) > 3.0:
+            continue
+        cell = [g for g in glyphs if left - 1 < 0.5 * (g["x0"] + g["x1"]) < right + 1
+                and abs(0.5 * (g["bb"][1] + g["bb"][3]) - cy) < 0.6 * em]
+        if not cell or not any(_is_cjk(g["ch"]) for g in cell):
+            continue
+        base = max(cell, key=lambda g: g["size"])
+        if any(abs(g["oy"] - base["oy"]) > 0.35 * base["size"] for g in cell):
+            continue
+        tx0, tx1 = min(g["bb"][0] for g in cell), max(g["bb"][2] for g in cell)
+        dx = 0.5 * (left + right) - 0.5 * (tx0 + tx1)
+        if abs(tx0 - sx0) > 1.5 or not 1.0 < dx < 0.5 * (right - left) or tx1 + dx > right:
+            continue
+        pts = frozenset((round(g["ox"], 1), round(g["oy"], 1)) for g in cell)
+        if pts & seen:
+            continue
+        seen |= pts
+        moves.append((dx, 0.0, lambda x, y, _sz, pset=pts: glyph_keys.among(x, y, pset)))
+    if not moves:
+        return data, 0
+    from reflow import _apply_glyph_moves
+    return _apply_glyph_moves(data, target_page.rect.height, moves)

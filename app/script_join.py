@@ -181,6 +181,78 @@ def groups(page):
     return out
 
 
+def stacked(page):
+    """(base, superscript run, subscript run) of variables set in a text font.
+
+    Word sets `L` with a superscript and a subscript in Times Italic, so no font
+    name marks it as math. One script directly above the other, both starting
+    at the right edge of a letter standing alone, is a variable in any font.
+    Left alone, one script becomes a formula and the other translated text.
+    """
+    try:
+        page_chars = [c for c in _chars(page) if c]
+    except Exception:
+        return []
+    # Both scripts sit within an em or so of their letter: look only at nearby rows.
+    band = 24.0
+    rows: dict[int, list[dict]] = {}
+    for c in page_chars:
+        rows.setdefault(int(c["y"] // band), []).append(c)
+
+    def around(y):
+        k = int(y // band)
+        return rows.get(k - 1, []) + rows.get(k, []) + rows.get(k + 1, [])
+
+    def run(start, em, chars):
+        row = [start]
+        while len(row) < 5:
+            nxt = [c for c in chars if abs(c["y"] - start["y"]) < .3 and abs(c["size"] - start["size"]) < .3
+                   and -.3 <= c["left"] - row[-1]["right"] <= .06 * em and c["left"] > row[-1]["left"]]
+            if not nxt:
+                return row
+            row.append(min(nxt, key=lambda c: c["left"]))
+        return None
+
+    smallest = min((c["size"] for c in page_chars), default=0)
+    out = []
+    for base in page_chars:
+        em = base["size"]
+        if em * .75 < smallest or not base["text"].isalpha() or not base["text"].isascii():
+            continue
+        chars = around(base["y"])
+        small = [c for c in chars if c["size"] <= .75 * em and abs(c["left"] - base["right"]) < .22 * em]
+        above = [c for c in small if .2 * em < base["y"] - c["y"] < .7 * em]
+        below = [c for c in small if .05 * em < c["y"] - base["y"] < .45 * em]
+        if len(above) != 1 or len(below) != 1 or abs(above[0]["left"] - below[0]["left"]) > .2 * em:
+            continue
+        # A letter ending a word is no variable.
+        if any(abs(c["y"] - base["y"]) < .05 * em and c["text"].isalnum() and c is not base
+               and abs(base["left"] - c["right"]) < .12 * em for c in chars):
+            continue
+        sup, sub = run(above[0], em, chars), run(below[0], em, chars)
+        if sup and sub:
+            out.append((base, sup, sub))
+    return out
+
+
+def _stacked_boxes(page, taken):
+    """One tight box per stacked variable.
+
+    The engine widens a box by up to 1 pt sideways and upwards and 2 pt
+    downwards, so the box stops short of the ink: the comma after the variable
+    and the line below it stay text.
+    """
+    out = []
+    for base, sup, sub in stacked(page):
+        left, right = base["left"] + 1, max(sup[-1]["right"], sub[-1]["right"]) - 1
+        top = min(sup[0]["y"] - .7 * sup[0]["size"], base["y"] - .6 * base["size"])
+        bottom = max(sub[0]["y"], base["y"]) - 1.5
+        if any(b[0] <= base["x"] + 1 and b[2] >= right and b[1] <= base["y"] <= b[3] + 2 for b in taken):
+            continue
+        out.append((tuple((64, float(v)) for v in (left, top, right, bottom)), 0.6, "formula"))
+    return out
+
+
 def _is_math_font_cont(ch) -> bool:
     # Continuation characters of a script run are math-font glyphs. Digits and
     # signs may also come from a text font at script size; accept a non-space
@@ -239,6 +311,8 @@ def formula_boxes(page, boxes=None):
             top = min(c["top"] for c in members) - 0.4
             bottom = max(c["bottom"] for c in members) + 0.4
             out.append((tuple((64, float(v)) for v in (left, top, right, bottom)), 0.6, "formula"))
-        return out
+        taken = [[v for _, v in coords] for coords, _, _ in out]
+        taken += [[v for _, v in coords] for coords, _, tag in boxes or () if tag == "isolate_formula"]
+        return out + _stacked_boxes(page, taken)
     except Exception:
         return []

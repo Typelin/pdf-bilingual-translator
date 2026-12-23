@@ -38,7 +38,7 @@ from lan import COOKIE, COOKIE_MAX_AGE, LanAccess, is_loopback
 from updater import Updater, UpdateError
 
 APP_ID = "pdf-bilingual-translator"
-APP_VERSION = "1.1.1"
+APP_VERSION = "1.1.2"
 APP_DIR = Path(__file__).resolve().parent
 ROOT_DIR = APP_DIR.parent
 DATA_DIR = Path(os.environ.get("PDF_TRANSLATOR_DATA") or ROOT_DIR / "data")

@@ -1,4 +1,4 @@
-"""Recover a clipped section number before the engine assigns glyphs to titles."""
+"""Recover clipped or undetected section headings before the engine assigns glyphs."""
 import re
 
 import pymupdf as fitz
@@ -103,4 +103,47 @@ def clean_boxes(page, boxes):
                 continue
             out[i] = (((coords[0][0], left), *coords[1:]), score, label)
             rects[i] = fitz.Rect(left, r.y0, r.x1, r.y1)
+    return out
+
+
+def add_missing(page, boxes):
+    """Give a subsection heading that the detector left out its own title box.
+
+    Without one the engine joins the line to the paragraph right below it. Only
+    a dotted number set in another font than that paragraph, alone on its line
+    and flush with the paragraph's left edge, counts as a heading.
+    """
+    if page.rotation:
+        return boxes
+    blocks = page.get_text('rawdict', flags=fitz.TEXTFLAGS_TEXT)['blocks']
+    rows = [(ln, [(c, s) for s in ln['spans'] for c in s['chars'] if not c['c'].isspace()])
+            for b in blocks for ln in b.get('lines', ())]
+    out = list(boxes)
+    for marker, first, _, em in _candidates(blocks):
+        number = ''.join(c['c'] for c, _ in marker).rstrip('.')
+        if '.' not in number:
+            continue
+        y = first['origin'][1]
+        x = marker[0][0]['bbox'][0]
+        rects = [fitz.Rect([v for _, v in coords]) for coords, _, _ in out]
+        body = [r for r, (_, _, label) in zip(rects, out) if label == 'plain text'
+                and abs(r.x0 - x) < em and -.3 * em < r.y0 - y < 1.2 * em and r.width > 12 * em]
+        if len(body) != 1:
+            continue
+        body = body[0]
+        same = [(c, s) for _, row in rows for c, s in row
+                if abs(c['origin'][1] - y) < .3 * em and body.x0 - em < c['bbox'][0] < body.x1]
+        after = [(c, s) for _, row in rows for c, s in row
+                 if .8 * em < c['origin'][1] - y < 1.6 * em and body.x0 - em < c['bbox'][0] < body.x1]
+        if not after or not same:
+            continue
+        fonts = {s['font'] for _, s in same}
+        right = max(c['bbox'][2] for c, _ in same)
+        if len(fonts) != 1 or fonts & {s['font'] for _, s in after} or right > body.x1 - em:
+            continue
+        box = fitz.Rect(max(0., x - .05 * em), y - em - .5, right + .5, y + .1)
+        # Glyphs already inside a detected box stay there.
+        if any(r.y0 < y - .5 * em < r.y1 and r.x0 < box.x1 and r.x1 > box.x0 for r in rects):
+            continue
+        out.append((tuple((64, float(v)) for v in box), .99, 'title'))
     return out

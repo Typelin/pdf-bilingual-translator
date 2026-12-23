@@ -156,6 +156,10 @@ def _band_text(lines, area: pymupdf.Rect, bold: bool) -> str:
             if area.y0 - 2 <= (rect.y0 + rect.y1) / 2 <= area.y1 + 2
             and rect.x1 >= area.x0 - 2 and rect.x0 <= area.x1 + 40]
     cut = bold and any(_bold(s) for _, spans in band for s in spans)
+    if cut and not any(_CJK.search(s["text"]) for _, spans in band for s in spans if _bold(s)):
+        # The number keeps the bold font of the original, while the Chinese title
+        # is set in a regular face (stroked later): do not stop after the number.
+        cut = False
     parts = []
     for rect, spans in band:
         for s in spans:
@@ -633,7 +637,7 @@ class Library:
         mono = self.path(doc_id, "mono")
         has = bool(result.get("has_mono")) and mono.is_file()
         st = mono.stat() if has else None
-        key = f"v3:{st.st_mtime_ns}:{st.st_size}:{result.get('pages') or ''}" if st else "v3:orig"
+        key = f"v4:{st.st_mtime_ns}:{st.st_size}:{result.get('pages') or ''}" if st else "v4:orig"
         cached = meta.get("toc_extra") or {}
         if cached.get("key") == key:
             return cached["data"]
@@ -661,7 +665,7 @@ class Library:
         has = bool(result.get("has_mono")) and mono.is_file()
         st = mono.stat() if has else None
         key = f"{st.st_mtime_ns}:{st.st_size}:{result.get('pages') or ''}" if st else "orig"
-        key = "v2:" + key
+        key = "v4:" + key
         cached = meta.get("page_index") or {}
         if cached.get("key") == key:
             return cached.get("pages") or []

@@ -281,8 +281,12 @@ def unwrap_style_placeholders(source: str, output: str) -> str:
 
 _DUP_CIT_PUNCT = re.compile(r"(\[\s*\d+(?:\s*[,;–—-]+\s*\d+)*\s*\],)((?:\s|<[^>]+>)*)[，、]+")
 _DUP_PH_PUNCT = re.compile(r"(\{v\d+\})((?:\s|<[^>]+>)*)[，、]{2,}")
+_LATIN_APOSTROPHE = re.compile(r"(?<=[A-Za-z])\u2019(?=[A-Za-z])")
 _CAPTION_DOT_CJK = re.compile(
     r"^((?:<[^>]+>|\s)*(?:表|圖)[\s\xa0]*\d+(?:\.\d+)*\.)((?:</[^>]+>)*(?:<[^>]+>)*)([\u3400-\u9fff])"
+)
+_CAPTION_FULL_STOP = re.compile(
+    r"^((?:<[^>]+>|\s)*(?:表|圖)[\s\xa0]*\d+(?:\.\d+)*)。((?:</?[^>]+>)*)\s*(?=\S)"
 )
 _CODE_SPAN = re.compile(r"(<code\b[^>]*>.*?</code>)", re.I | re.S)
 
@@ -293,7 +297,8 @@ def clean_output_punctuation(source: str, output: str) -> str:
     - Keeps source citation punctuation such as `[1],` without appending a
       second CJK comma/enumeration comma (`[1], 、` or `[1], ，`).
     - Ensures one space between a leading figure/table label period and CJK
-      text (`表 1.使用` -> `表 1. 使用`, `圖 2.說明` -> `圖 2. 說明`).
+      text (`表 1.使用` -> `表 1. 使用`, `圖 2.說明` -> `圖 2. 說明`), also
+      when the model wrote a full stop there (`表 1。使用`).
     - Leaves `<code>...</code>`, URLs, decimals, and inline numbers untouched.
     """
     if not output:
@@ -303,9 +308,12 @@ def clean_output_punctuation(source: str, output: str) -> str:
         seg = chunks[idx]
         if not seg:
             continue
+        # The Chinese font sets a curly apostrophe one em wide: `Noah’ s`.
+        seg = _LATIN_APOSTROPHE.sub("'", seg)
         seg = _DUP_CIT_PUNCT.sub(r"\1\2", seg)
         seg = _DUP_PH_PUNCT.sub(r"\1\2，", seg)
         if idx == 0:
+            seg = _CAPTION_FULL_STOP.sub(r"\1.\2 ", seg)
             seg = _CAPTION_DOT_CJK.sub(r"\1\2 \3", seg)
         chunks[idx] = seg
     return "".join(chunks)

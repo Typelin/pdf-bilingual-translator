@@ -1479,6 +1479,10 @@ export class Reader {
       } else if (e.key === "Escape") { e.preventDefault(); this.closeFind(); }
       else if (e.key === "ArrowDown" && !this.el.findResults.hidden) { e.preventDefault(); this.el.findResults.querySelector("button")?.focus(); }
     });
+    // The input and the result list handle Escape themselves; this covers the buttons.
+    this.el.find.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && !e.defaultPrevented) { e.preventDefault(); this.closeFind(); }
+    });
     this.el.findResults.addEventListener("click", (e) => {
       const b = e.target.closest("button[data-hit]");
       if (!b) return;

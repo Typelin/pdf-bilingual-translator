@@ -25,6 +25,8 @@ from pathlib import Path
 
 import pymupdf
 
+import glyph_keys
+
 logger = logging.getLogger(__name__)
 
 _GLYPH_BLOCK = re.compile(
@@ -1388,10 +1390,7 @@ def _fix_inline_math_overlaps(data: bytes, target_page) -> tuple[bytes, int]:
         moves.append((
             dx,
             0.0,
-            lambda x, y, _sz, pset=pts: any(
-                (round(x + ax, 1), round(y + ay, 1)) in pset
-                for ax in (0.0, -0.2, 0.2) for ay in (0.0, -0.2, 0.2)
-            ),
+            lambda x, y, _sz, pset=pts: glyph_keys.among(x, y, pset),
         ))
     return _apply_glyph_moves(data, target_page.rect.height, moves)
 
@@ -1415,8 +1414,9 @@ def _rescale_glyph_line(data: bytes, height: float, specs) -> tuple[bytes, int]:
                     and abs(y - sp["old_oy"]) <= max(1.8, 0.35 * sp["old_sz"])
                     and abs(sz - sp["old_sz"]) <= 0.45):
                 sc = sp["new_sz"] / sp["old_sz"]
-                nx = sp["anchor_x"] + (x - sp["anchor_x"]) * sc
-                ny_pdf = height - (sp["new_oy"] + (y - sp["old_oy"]) * sc)
+                nx = sp.get("new_x0", sp["anchor_x"]) + (x - sp["anchor_x"]) * sc
+                # An echoed label is one line on the printed baseline.
+                ny_pdf = height - (sp["new_oy"] + (0.0 if "new_x0" in sp else (y - sp["old_oy"]) * sc))
                 body = m.group("body")
                 new_body = (
                     body[:pos.start("x")] + _num(nx) + b" " + _num(ny_pdf)
@@ -1439,6 +1439,67 @@ def _rescale_glyph_line(data: bytes, height: float, specs) -> tuple[bytes, int]:
         at = end
     out.append(data[at:])
     return b"".join(out), len(edits)
+
+
+def _echoed_label_specs(source_page, target_lines) -> tuple[list[dict], set]:
+    """Printed size for table labels that the model left as they were.
+
+    `Tacotron2` or `Pre-net` comes back in the wider fallback font, shrunk to
+    the width of the original ink. The cell around it has room for more.
+    """
+    import table_cells
+    flat, upright = table_cells.ruled_lines(source_page)
+    labels = []
+    for b in source_page.get_text("rawdict", flags=pymupdf.TEXTFLAGS_TEXT)["blocks"]:
+        for ln in b.get("lines", ()):
+            ink = [(c, sp["size"]) for sp in ln["spans"] for c in sp["chars"] if c["c"].strip()]
+            if ink and tuple(ln["dir"]) == (1.0, 0.0):
+                text = "".join(c["c"] for sp in ln["spans"] for c in sp["chars"]).strip()
+                labels.append((min(c["bbox"][0] for c, _ in ink), max(c["bbox"][2] for c, _ in ink),
+                               ink[0][0]["origin"][1], max(sz for _, sz in ink), text))
+    specs, done = [], set()
+    for ln in target_lines:
+        plain = ln["txt"].replace("\u2011", "-")
+        # Names only: a value keeps the size of the row it was fitted into.
+        if not plain.isascii() or not 2 <= len(plain) <= 20 or not re.search(r"[A-Za-z]{2}", plain):
+            continue
+        own = [l for l in labels if l[4] == plain and abs(l[0] - ln["x0"]) <= 8.0 and abs(l[2] - ln["oy"]) <= 6.0]
+        if len(own) != 1 or ln["sz"] > 0.90 * own[0][3]:
+            continue
+        x0, x1, oy, size, _ = own[0]
+        cy = oy - 0.35 * size
+        # The cell: rules at the sides, the ends of the rules above and below, neighbours on the row.
+        over = [r for r in flat if r[0] - 1 <= x0 and x1 <= r[1] + 1 and r[2] < cy and cy - r[2] < 12 * size]
+        under = [r for r in flat if r[0] - 1 <= x0 and x1 <= r[1] + 1 and r[2] > cy and r[2] - cy < 12 * size]
+        if not over or not under:
+            continue
+        left, right = max(over, key=lambda r: r[2])[:2]
+        row = [l for l in labels if l is not own[0] and abs(l[2] - oy) < size]
+        left = max([left] + [v[0] for v in upright if v[0] <= x0 + 1 and v[1] - 1 <= cy <= v[2] + 1]
+                   + [l[1] + 1 for l in row if l[1] <= x0 + 1])
+        right = min([right] + [v[0] for v in upright if v[0] >= x1 - 1 and v[1] - 1 <= cy <= v[2] + 1]
+                    + [l[0] - 1 for l in row if l[0] >= x1 - 1])
+        width = ln["x1"] - ln["x0"]
+        scale = size / ln["sz"]
+        # Centered columns share their middle, not their left edge.
+        centered = any(abs((l[0] + l[1]) - (x0 + x1)) < 2.0 and abs(l[0] - x0) > 1.5
+                       and 0.5 * size < abs(l[2] - oy) < 12 * size for l in labels)
+        if centered:
+            room = 2 * min((x0 + x1) / 2 - left, right - (x0 + x1) / 2) - 2.5
+            scale = min(scale, room / width)
+            new_x0 = 0.5 * (x0 + x1) - 0.5 * width * scale
+        else:
+            scale = min(scale, (right - 1.0 - x0) / width)
+            new_x0 = ln["x0"]
+        if scale < 1.05:
+            continue
+        done.add(id(ln))
+        specs.append({
+            "x0": ln["x0"], "x1": ln["x1"], "y0": ln["y0"], "y1": ln["y1"],
+            "old_sz": ln["sz"], "new_sz": ln["sz"] * scale,
+            "anchor_x": ln["x0"], "new_x0": new_x0, "old_oy": ln["oy"], "new_oy": oy,
+        })
+    return specs, done
 
 
 def _fix_shrunk_table_lines(data: bytes, source_page, target_page) -> tuple[bytes, int]:
@@ -1482,14 +1543,6 @@ def _fix_shrunk_table_lines(data: bytes, source_page, target_page) -> tuple[byte
         cx1 = min(c_rights) if c_rights else (max(b for _, b in h_span) if h_span else target_page.rect.width)
         return (cx0, rtop, cx1, rbot)
 
-    src_spans = []
-    for sp in source_page.get_texttrace():
-        if sp.get("type") == 3 or not sp["chars"]:
-            continue
-        t = "".join(chr(c[0]) for c in sp["chars"] if 0 <= c[0] <= 0x10FFFF).strip()
-        if t:
-            src_spans.append((sp["bbox"], float(sp["size"]), float(sp["chars"][0][2][1]), t))
-
     t_trace = _trace_lines(target_page)
     tgt_lines = []
     for b in target_page.get_text("dict")["blocks"]:
@@ -1519,32 +1572,17 @@ def _fix_shrunk_table_lines(data: bytes, source_page, target_page) -> tuple[byte
                 "x0": x0, "y0": y0, "x1": x1, "y1": y1,
                 "oy": oy, "iy0": iy0, "iy1": iy1, "sz": sz,
                 "txt": t, "cjk_len": sum(1 for ch in t if _wide(ch)),
-                "is_ascii": all(ord(ch) < 128 for ch in t),
             })
 
-    specs = []
+    specs, echoed = _echoed_label_specs(source_page, tgt_lines)
     rebalanced_cells = set()
     for ln in tgt_lines:
+        if id(ln) in echoed:
+            continue
         cell = _cell_bounds(ln["x0"], ln["y0"], ln["x1"], ln["y1"])
         if cell is None:
             continue
         cx0, rtop, cx1, rbot = cell
-        # Case A: echoed pure-ASCII token inside a table cell (e.g. `list`, `tuple`, `set`, `dict`).
-        if ln["is_ascii"] and 2 <= len(ln["txt"]) <= 20:
-            src_match = [
-                (ssz, soy) for sb, ssz, soy, st in src_spans
-                if st == ln["txt"] and abs(sb[0] - ln["x0"]) <= 8.0 and abs(sb[1] - ln["y0"]) <= 6.0
-            ]
-            if src_match and ln["sz"] <= 0.80 * src_match[0][0]:
-                target_sz, src_oy = src_match[0]
-                scale = target_sz / ln["sz"]
-                if (ln["x1"] - ln["x0"]) * scale <= max(1.0, cx1 - ln["x0"] - 2.0):
-                    specs.append({
-                        "x0": ln["x0"], "x1": ln["x1"], "y0": ln["y0"], "y1": ln["y1"],
-                        "old_sz": ln["sz"], "new_sz": target_sz,
-                        "anchor_x": ln["x0"], "old_oy": ln["oy"], "new_oy": src_oy,
-                    })
-                    continue
         # Case B: shrunk CJK continuation line inside the exact same row box.
         if ln["cjk_len"] >= 2 and (rbot - rtop) <= 60.0 and (cx1 - cx0) <= 0.45 * target_page.rect.width:
             cell_key = (round(cx0), round(rtop), round(cx1), round(rbot))
@@ -2189,10 +2227,7 @@ def _fix_inline_script_baselines(data: bytes, target_page) -> tuple[bytes, int]:
         moves.append((
             dx,
             -dy_down,
-            lambda x, y, _sz, pset=pts: any(
-                (round(x + ax, 1), round(y + ay, 1)) in pset
-                for ax in (0.0, -0.2, 0.2) for ay in (0.0, -0.2, 0.2)
-            ),
+            lambda x, y, _sz, pset=pts: glyph_keys.among(x, y, pset),
         ))
     if not moves:
         return data, 0
@@ -2399,11 +2434,22 @@ def _fix_same_line_collisions(data: bytes, target_page, source_page=None) -> tup
             continue
         if abs(dx1) >= 0.5:
             pts1 = frozenset((round(g["ox"], 1), round(g["oy"], 1)) for g in s1)
-            moves.append((dx1, 0.0, lambda x, y, _sz, pset=pts1: any((round(x + ax, 1), round(y + ay, 1)) in pset for ax in (0.0, -0.2, 0.2) for ay in (0.0, -0.2, 0.2))))
+            moves.append((dx1, 0.0, lambda x, y, _sz, pset=pts1: glyph_keys.among(x, y, pset)))
             moved_ids.update(s1_set)
         pts2 = frozenset((round(g["ox"], 1), round(g["oy"], 1)) for g in tail)
-        moves.append((dx2, 0.0, lambda x, y, _sz, pset=pts2: any((round(x + ax, 1), round(y + ay, 1)) in pset for ax in (0.0, -0.2, 0.2) for ay in (0.0, -0.2, 0.2))))
+        moves.append((dx2, 0.0, lambda x, y, _sz, pset=pts2: glyph_keys.among(x, y, pset)))
         moved_ids.update(tail_set)
+
+    def _is_script_of_base(run: list[dict]) -> bool:
+        # Superscripts of the variables on one line share a baseline and look
+        # like far-apart stubs of one word. Each belongs to its own letter.
+        first = run[0]
+        return any(
+            g["sz"] * 0.8 >= first["sz"] and g["ch"].isalnum()
+            and 0.04 * g["sz"] < abs(g["oy"] - first["oy"]) < 0.7 * g["sz"]
+            and abs(first["x0"] - g["x1"]) <= 0.25 * g["sz"]
+            for g in glyphs
+        )
 
     # Pass B: trailing 1..3-char stub separated by a 14..55pt gap that either
     # overlaps another column's text or finishes a broken ASCII word (e.g. `Cholesk` + `y`).
@@ -2433,7 +2479,7 @@ def _fix_same_line_collisions(data: bytes, target_page, source_page=None) -> tup
                     continue
                 if not (1 <= len(right) <= 3):
                     continue
-                if _in_source(right):
+                if _in_source(right) or _is_script_of_base(right):
                     continue
                 lx1 = max(g["x1"] for g in left)
                 rx0 = min(g["x0"] for g in right)
@@ -2466,7 +2512,7 @@ def _fix_same_line_collisions(data: bytes, target_page, source_page=None) -> tup
                     continue
                 dx = dest_x0 - rx0
                 pts = frozenset((round(g["ox"], 1), round(g["oy"], 1)) for g in right)
-                moves.append((dx, 0.0, lambda x, y, _sz, pset=pts: any((round(x + ax, 1), round(y + ay, 1)) in pset for ax in (0.0, -0.2, 0.2) for ay in (0.0, -0.2, 0.2))))
+                moves.append((dx, 0.0, lambda x, y, _sz, pset=pts: glyph_keys.among(x, y, pset)))
                 moved_ids.update(right_set)
         # Also catch broken ASCII word tails across different fonts (e.g. `Cholesk` + `y`).
         ordered = sorted(band, key=lambda g: g["x0"])
@@ -2479,7 +2525,7 @@ def _fix_same_line_collisions(data: bytes, target_page, source_page=None) -> tup
         for left, right in zip(aruns, aruns[1:]):
             if any(id(g) in moved_ids for g in right) or not (1 <= len(right) <= 2):
                 continue
-            if _in_source(right):
+            if _in_source(right) or _is_script_of_base(right):
                 continue
             rtxt = "".join(g["ch"] for g in right)
             l_tail = "".join(g["ch"] for g in left[-3:])
@@ -2503,12 +2549,181 @@ def _fix_same_line_collisions(data: bytes, target_page, source_page=None) -> tup
                 continue
             dx = lx1 - rx0
             pts = frozenset((round(g["ox"], 1), round(g["oy"], 1)) for g in right)
-            moves.append((dx, 0.0, lambda x, y, _sz, pset=pts: any((round(x + ax, 1), round(y + ay, 1)) in pset for ax in (0.0, -0.2, 0.2) for ay in (0.0, -0.2, 0.2))))
+            moves.append((dx, 0.0, lambda x, y, _sz, pset=pts: glyph_keys.among(x, y, pset)))
             moved_ids.update(id(g) for g in right)
 
     if not moves:
         return data, 0
     return _apply_glyph_moves(data, target_page.rect.height, moves)
+
+
+def _fix_citation_commas(data: bytes, target_page, source_page=None,
+                         moved_out: list | None = None) -> tuple[bytes, int]:
+    """`[3-5], ，但` -> `[3-5]，但` and `[30], 訓練` -> `[30]，訓練`.
+
+    A citation keeps its printed comma inside the formula, where the
+    translation prompt cannot see it. The sentence then has an ASCII comma, or
+    two commas when the model adds its own. The rest of the line follows the
+    new mark; without room for that the printed comma stays.
+    """
+    glyphs = [{"ch": chr(c[0]), "x": c[2][0], "y": c[2][1], "x1": c[3][2], "sz": s["size"], "font": s["font"],
+               "bb": c[3]}
+              for s in target_page.get_texttrace() if s.get("type") != 3 and tuple(s["dir"]) == (1.0, 0.0)
+              for c in s["chars"] if 0 < c[0] <= 0x10FFFF]
+    ink = [g for g in glyphs if g["ch"].strip()]
+    height = target_page.rect.height
+
+    def segment(at):
+        """Glyphs of the text line holding `at`, up to the column gutters."""
+        row = sorted((g for g in glyphs if abs(g["y"] - at["y"]) < 0.5 * at["sz"]), key=lambda g: g["x"])
+        i = next(k for k, g in enumerate(row) if g is at)
+        lo = hi = i
+        while lo and row[lo]["x"] - row[lo - 1]["x1"] < 0.8 * at["sz"]:
+            lo -= 1
+        while hi + 1 < len(row) and row[hi + 1]["x"] - row[hi]["x1"] < 0.8 * at["sz"]:
+            hi += 1
+        return row[lo:hi + 1]
+
+    def hit(x, y, keys):
+        return next((k for k in glyph_keys.near(x, y) if k in keys), None)
+
+    printed = ([l["bbox"] for b in source_page.get_text("dict", flags=0)["blocks"] for l in b.get("lines", ())]
+               if source_page is not None else [])
+    blocks = {}
+    drop, swaps, moves, moved = set(), {}, [], []
+    for before, mark, after in zip(ink, ink[1:], ink[2:]):
+        if (before["ch"] != "]" or mark["ch"] != "," or abs(mark["y"] - before["y"]) > 0.6
+                or not 0 <= mark["x"] - before["x"] < mark["sz"] or abs(after["y"] - mark["y"]) > 0.6
+                or not 0 < after["x"] - mark["x"] < 1.8 * mark["sz"]):
+            continue
+        em = after["sz"]
+        doubled = after["ch"] in "，、。；"
+        if not doubled and not "\u3400" <= after["ch"] <= "\u9fff":
+            continue
+        line = segment(mark)
+        rest = [g for g in line if g["x"] > (after if doubled else mark)["x"] + 0.05]
+        solid = [g for g in rest if g["ch"].strip()]
+        delta = mark["x"] + em - solid[0]["x"] if solid else 0.0
+        if not doubled and delta > 0:
+            left = min(g["x"] for g in line)
+            peers = [segment(g) for g in ink if g is not mark and abs(g["x"] - left) < 0.3 * em
+                     and 0.5 * em < abs(g["y"] - mark["y"]) < 8 * em]
+            right = max((max(g["x1"] for g in row if g["ch"].strip()) for row in peers), default=0.0)
+            # The column is as wide as the printed one.
+            right = max([right] + [b[2] for b in printed if abs(b[0] - left) < 1.5 * em
+                                   and abs(b[3] - mark["y"]) < 8 * em])
+            if max(g["x1"] for g in solid) + delta > right + 0.15 * em:
+                continue
+        if not doubled:
+            if not blocks:
+                for m in _GLYPH_BLOCK.finditer(data):
+                    pos = _POS.search(m.group("body"))
+                    if pos:
+                        blocks[round(float(pos.group("x")), 1), round(height - float(pos.group("y")), 1)] = m
+            sample = next((g for g in ink if g["ch"] == "，" and g["font"] == after["font"]
+                           and abs(g["sz"] - em) < 0.05 and hit(g["x"], g["y"], blocks)), None)
+            if sample is None:
+                continue
+            m = blocks[hit(sample["x"], sample["y"], blocks)]
+            pos = _POS.search(m.group("body"))
+            start = m.start("body") - m.start()
+            swaps[round(mark["x"], 1), round(mark["y"], 1)] = (
+                m.group(0)[:start + pos.start("x")] + _num(mark["x"]) + b" " + _num(height - mark["y"])
+                + m.group(0)[start + pos.end("y"):])
+        else:
+            drop.add((round(mark["x"], 1), round(mark["y"], 1)))
+            keys = frozenset({(round(after["x"], 1), round(after["y"], 1))})
+            moves.append((mark["x"] - after["x"], 0.0, lambda x, y, _sz, pset=keys: glyph_keys.among(x, y, pset)))
+        if solid and abs(delta) > 0.05:
+            keys = frozenset((round(g["x"], 1), round(g["y"], 1)) for g in rest)
+            moves.append((delta, 0.0, lambda x, y, _sz, pset=keys: glyph_keys.among(x, y, pset)))
+            moved += [(g["x"], g["y"], g["bb"][0] + delta, g["bb"][1], g["bb"][2] + delta, g["bb"][3]) for g in solid]
+    if not drop and not swaps:
+        return data, 0
+    data, edits = _apply_glyph_moves(data, height, moves)
+    cuts = []
+    for m in _GLYPH_BLOCK.finditer(data):
+        pos = _POS.search(m.group("body"))
+        if not pos or b"(,)" not in m.group("body") and b"2c>" not in m.group("body").lower():
+            continue
+        at = float(pos.group("x")), height - float(pos.group("y"))
+        if hit(*at, drop):
+            cuts.append((*m.span(), b""))
+        elif hit(*at, swaps):
+            cuts.append((*m.span(), swaps[hit(*at, swaps)]))
+    for start, end, new in reversed(cuts):
+        data = data[:start] + new + data[end:]
+    if moved_out is not None:
+        moved_out += moved
+    return data, edits + len(cuts)
+
+
+def _title_rows(page) -> list[dict]:
+    """Text rows in the upper part of a page, scripts joined to their row."""
+    glyphs = [(chr(c[0]), c[2][0], c[2][1], s["size"], c[3][2])
+              for s in page.get_texttrace() if s.get("type") != 3 and tuple(s["dir"]) == (1.0, 0.0)
+              for c in s["chars"] if 0 < c[0] <= 0x10FFFF and c[2][1] < 0.42 * page.rect.height]
+    rows = []
+    for g in sorted(glyphs, key=lambda g: -g[3]):
+        row = min((r for r in rows if abs(r["y"] - g[2]) < 0.55 * r["size"]), key=lambda r: abs(r["y"] - g[2]), default=None)
+        if row is None:
+            row = {"y": g[2], "size": g[3], "glyphs": []}
+            rows.append(row)
+        row["glyphs"].append(g)
+    for r in rows:
+        r["glyphs"].sort(key=lambda g: g[1])
+        ink = [g for g in r["glyphs"] if g[0].strip()]
+        r["text"] = "".join(g[0] for g in ink).replace("\u2011", "-").replace("\u2019", "'")
+        r["x0"], r["x1"] = min((g[1] for g in ink), default=0.0), max((g[4] for g in ink), default=0.0)
+        r["gap"] = max((b[1] - a[4] for a, b in zip(ink, ink[1:])), default=0.0)
+    return [r for r in rows if r["text"]]
+
+
+def _restore_title_rows(data: bytes, source_page, target_page) -> tuple[bytes, int]:
+    """Printed size and middle for centered author and affiliation rows left untranslated.
+
+    The fallback font is wider, so the engine shrinks such a row to the width of
+    the original ink and starts it at the left. The page margins leave room.
+    """
+    if source_page is None or source_page.number != 0 or source_page.rotation:
+        return data, 0
+    source = _title_rows(source_page)
+    middle = source_page.rect.width / 2
+    left = min((w[0] for w in source_page.get_text("words")), default=0.0)
+    height = target_page.rect.height
+    plan = {}
+    for new in _title_rows(target_page):
+        same = [r for r in source if r["text"] == new["text"] and abs(r["y"] - new["y"]) < 0.6 * r["size"]]
+        if len(same) != 1 or len(new["text"]) < 8:
+            continue
+        old = same[0]
+        if abs(old["x0"] + old["x1"] - 2 * middle) > 8 or old["gap"] > 2 * old["size"]:
+            continue
+        width = new["x1"] - new["x0"]
+        scale = min(old["size"] / new["size"], 2 * (middle - max(left, 24.0)) / width)
+        if scale < 1.03:
+            continue
+        mid = 0.5 * (new["x0"] + new["x1"])
+        for g in new["glyphs"]:
+            plan[round(g[1], 1), round(g[2], 1)] = (scale, mid, new["y"], old["y"])
+    if not plan:
+        return data, 0
+    out, at, edits = [], 0, 0
+    for m in _GLYPH_BLOCK.finditer(data):
+        pos = _POS.search(m.group("body"))
+        if not pos:
+            continue
+        x, y = float(pos.group("x")), height - float(pos.group("y"))
+        key = next((k for k in glyph_keys.near(x, y) if k in plan), None)
+        if key is None:
+            continue
+        scale, mid, base, target = plan[key]
+        start = m.start("body")
+        out += [data[at:m.start("size")], _num(float(m.group("size")) * scale, 3), data[m.end("size"):start + pos.start("x")],
+                _num(middle + (x - mid) * scale), b" ", _num(height - (target + (y - base) * scale))]
+        at = start + pos.end("y")
+        edits += 1
+    return b"".join(out) + data[at:], edits
 
 
 def _nudge_rule_crossing_rows(data: bytes, target_page) -> tuple[bytes, int]:
@@ -2674,10 +2889,7 @@ def _align_table_row_baselines(data: bytes, source_page, target_page) -> tuple[b
         ):
             continue
         pts = frozenset((round(g["x"], 1), round(g["y"], 1)) for g in cl)
-        moves.append((0.0, up, lambda x, y, _sz, pset=pts: any(
-            (round(x + ax, 1), round(y + ay, 1)) in pset
-            for ax in (0.0, -0.2, 0.2) for ay in (0.0, -0.2, 0.2)
-        )))
+        moves.append((0.0, up, lambda x, y, _sz, pset=pts: glyph_keys.among(x, y, pset)))
     if not moves:
         return data, 0
     return _apply_glyph_moves(data, target_page.rect.height, moves)
@@ -2817,10 +3029,7 @@ def _fix_vertical_cjk_overlaps(data: bytes, target_page, source_page=None) -> tu
                 down = min(need, max(0.0, avail_down))
                 if down >= 1.5 and not _crosses_hrule(b["x0"], b["x1"], b["y1"], b["y1"] + down):
                     bpts = frozenset((round(g["ox"], 1), round(g["oy"], 1)) for g in b["glyphs"])
-                    moves.append((0.0, -down, lambda x, y, _sz, pset=bpts: any(
-                        (round(x + ax, 1), round(y + ay, 1)) in pset
-                        for ax in (0.0, -0.2, 0.2) for ay in (0.0, -0.2, 0.2)
-                    )))
+                    moves.append((0.0, -down, lambda x, y, _sz, pset=bpts: glyph_keys.among(x, y, pset)))
                     b["y0"] += down
                     b["y1"] += down
                     b["oy"] += down
@@ -2839,10 +3048,7 @@ def _fix_vertical_cjk_overlaps(data: bytes, target_page, source_page=None) -> tu
                             avail_up = min(avail_up, a["y0"] - prev["y1"] - 1.0)
                     if avail_up >= 1.0 and not _crosses_hrule(a["x0"], a["x1"], a["y0"] - avail_up, a["y0"]):
                         pts = frozenset((round(g["ox"], 1), round(g["oy"], 1)) for g in a["glyphs"])
-                        moves.append((0.0, avail_up, lambda x, y, _sz, pset=pts: any(
-                            (round(x + ax, 1), round(y + ay, 1)) in pset
-                            for ax in (0.0, -0.2, 0.2) for ay in (0.0, -0.2, 0.2)
-                        )))
+                        moves.append((0.0, avail_up, lambda x, y, _sz, pset=pts: glyph_keys.among(x, y, pset)))
                         a["y0"] -= avail_up
                         a["y1"] -= avail_up
                         a["oy"] -= avail_up
@@ -2861,10 +3067,7 @@ def _fix_vertical_cjk_overlaps(data: bytes, target_page, source_page=None) -> tu
                         avail_up = min(avail_up, a["y0"] - prev["y1"] - 0.35)
                 if avail_up >= 1.0 and not _crosses_hrule(a["x0"], a["x1"], a["y0"] - avail_up, a["y0"]):
                     pts = frozenset((round(g["ox"], 1), round(g["oy"], 1)) for g in a["glyphs"])
-                    moves.append((0.0, avail_up, lambda x, y, _sz, pset=pts: any(
-                        (round(x + ax, 1), round(y + ay, 1)) in pset
-                        for ax in (0.0, -0.2, 0.2) for ay in (0.0, -0.2, 0.2)
-                    )))
+                    moves.append((0.0, avail_up, lambda x, y, _sz, pset=pts: glyph_keys.among(x, y, pset)))
                     a["y0"] -= avail_up
                     a["y1"] -= avail_up
                     a["oy"] -= avail_up
@@ -2898,10 +3101,7 @@ def _fix_vertical_cjk_overlaps(data: bytes, target_page, source_page=None) -> tu
         if _crosses_hrule(a["x0"], a["x1"], a["y0"] - up, a["y0"]):
             continue
         pts = frozenset((round(g["ox"], 1), round(g["oy"], 1)) for g in a["glyphs"])
-        moves.append((0.0, up, lambda x, y, _sz, pset=pts: any(
-            (round(x + ax, 1), round(y + ay, 1)) in pset
-            for ax in (0.0, -0.2, 0.2) for ay in (0.0, -0.2, 0.2)
-        )))
+        moves.append((0.0, up, lambda x, y, _sz, pset=pts: glyph_keys.among(x, y, pset)))
         a["y0"] -= up
         a["y1"] -= up
         a["oy"] -= up
@@ -3509,6 +3709,24 @@ def fix_file(path, source_path) -> int:
                             doc.update_stream(ref, updated)
                             changed += edits
                     page = doc[number]
+                    moved_commas = []
+                    for ref in page.get_contents():
+                        data = doc.xref_stream(ref) or b""
+                        updated, edits = _fix_citation_commas(data, page, src[number], moved_commas)
+                        if edits:
+                            doc.update_stream(ref, updated)
+                            changed += edits
+                    if moved_commas:
+                        import table_cells
+                        changed += table_cells.sync_moved_links(doc[number], moved_commas)
+                    page = doc[number]
+                    for ref in page.get_contents():
+                        data = doc.xref_stream(ref) or b""
+                        updated, edits = _restore_title_rows(data, src[number], page)
+                        if edits:
+                            doc.update_stream(ref, updated)
+                            changed += edits
+                    page = doc[number]
                     for ref in page.get_contents():
                         data = doc.xref_stream(ref) or b""
                         updated, edits = _fix_inline_script_baselines(data, page)
@@ -3562,6 +3780,16 @@ def fix_file(path, source_path) -> int:
                         if edits:
                             doc.update_stream(ref, updated)
                             changed += edits
+                    page = doc[number]
+                    for ref in page.get_contents():
+                        data = doc.xref_stream(ref) or b""
+                        try:
+                            updated, edits = table_cells.center_ruled_labels(data, src[number], page)
+                        except (ValueError, RuntimeError, IndexError, TypeError, KeyError):
+                            continue
+                        if edits:
+                            doc.update_stream(ref, updated)
+                            changed += edits
                     import table_metrics
                     for ref in doc[number].get_contents():
                         data = doc.xref_stream(ref) or b""
@@ -3592,11 +3820,11 @@ def fix_file(path, source_path) -> int:
                         logger.debug('decimal point rejoin skipped', exc_info=True)
                     try:
                         changed += _rejoin_wrapped_tokens(src[number], doc[number])
-                    except (RuntimeError, ValueError, KeyError, TypeError, IndexError):
+                    except (RuntimeError, ValueError, KeyError, TypeError, IndexError, text_order.Unsupported):
                         logger.debug('wrapped token rejoin skipped', exc_info=True)
                     try:
                         changed += _restore_runin_heading_gaps(src[number], doc[number])
-                    except (RuntimeError, ValueError, KeyError, TypeError, IndexError):
+                    except (RuntimeError, ValueError, KeyError, TypeError, IndexError, text_order.Unsupported):
                         logger.debug('run-in heading gap restore skipped', exc_info=True)
                     try:
                         changed += word_boundaries.restore_gaps(src[number],doc[number])
