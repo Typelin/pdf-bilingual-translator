@@ -2,7 +2,7 @@
 
 [繁體中文](validation.zh-TW.md) · [Back to README](../README.md)
 
-How each repair was measured, what the results were and what is still uncovered. Figures come from development builds before 1.1.0 unless noted; the accent figures come from 1.1.1. Full numbers and image hashes are in [measurements.json](screenshots/acceptance/measurements.json).
+How each repair was measured, what the results were and what is still uncovered. Unless noted, figures come from development builds before 1.1.0; the accent figures come from 1.1.1. Full numbers and image hashes are in [measurements.json](screenshots/acceptance/measurements.json).
 
 ## Test documents
 
@@ -24,7 +24,7 @@ The 357 defects have not been recounted by hand to the same standard, so there i
 | Accent matching | 50 older translations, 367 pages | 37 hats fixed on 13 pages; a second run changed nothing |
 | Algorithms | *A Note on Robust Biarc Computation* p. 10, 4 boxes | All 1,072 characters matched; largest shift 0.03 pt |
 | Citation links | 4 fonts × 3 citations × 3 positions | 36/36 reach the right page; 1.0.0 scored 0/3 per font in the translation |
-| Copying code | Same Python passage, same Chromium build | 1.0.0 output doesn't parse; `ast.parse` accepts the fixed output |
+| Copying code | Same Python passage, same Chromium build | 1.0.0 output does not parse; `ast.parse` accepts the fixed output |
 
 The 5 outputs are the translated PDF, the right side of the bilingual PDF, and the DFKai-SB, Microsoft JhengHei and PMingLiU versions. They are not five separate translations.
 
