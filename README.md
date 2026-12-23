@@ -2,6 +2,8 @@
 
 # PDF Bilingual Translator
 
+### PDF 雙語翻譯工具
+
 **English on the left, Traditional Chinese on the right, with tables, equations, citations and code that still work.**
 
 <a href="https://github.com/Typelin/pdf-bilingual-translator/releases/latest"><img src="https://img.shields.io/badge/Download%20for%20Windows-4c6fff?style=for-the-badge&amp;logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA0NDggNTEyIj48cGF0aCBmaWxsPSIjZmZmIiBkPSJtMCA5My43bDE4My42LTI1LjN2MTc3LjRIMHptMCAzMjQuNmwxODMuNiAyNS4zVjI2OC40SDB6bTIwMy44IDI4TDQ0OCA0ODBWMjY4LjRIMjAzLjh6bTAtMzgwLjZ2MTgwLjFINDQ4VjMyeiIvPjwvc3ZnPg%3D%3D" alt="Download for Windows"></a>
@@ -11,7 +13,7 @@
 <img src="https://img.shields.io/badge/Python-3.12-3776ab?style=flat&amp;logo=python&amp;logoColor=white" alt="Python 3.12">
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-2ea44f?style=flat&amp;logo=gnu&amp;logoColor=white" alt="AGPL-3.0"></a>
 
-[User guide (Chinese)](使用說明.md) · [Dev story (Chinese)](https://typelin.me/posts/pdf-bilingual-translator/) · [Changelog (Chinese)](CHANGELOG.md) · [繁體中文](README.zh-TW.md)
+[繁體中文](README.zh-TW.md) · [User guide (Chinese)](使用說明.md) · [Dev story (Chinese)](https://typelin.me/posts/pdf-bilingual-translator/) · [Changelog (Chinese)](CHANGELOG.md)
 
 </div>
 
