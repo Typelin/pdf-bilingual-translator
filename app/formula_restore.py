@@ -14,9 +14,9 @@ from formula_groups import PREFIX, _fonts, _splice, page_fonts, prepare, read_ru
 logger = logging.getLogger(__name__)
 
 
-def pack(doc):
+def pack(doc, indices=None):
     plans = {}
-    for p in doc:
+    for p in (doc if indices is None else (doc[i] for i in indices)):
         try:
             if any(f[4].startswith((PREFIX, 'BtxOriginal')) for f in p.get_fonts()):
                 continue

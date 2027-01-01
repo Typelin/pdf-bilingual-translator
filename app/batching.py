@@ -386,7 +386,7 @@ def build_prompt(batch: list[Request], doc_title: str | None, strict: bool = Fal
             # A style run holding only the space between two words makes the
             # model keep that space in the Chinese output ("金鑰封裝 機制").
             if low_label in PLAIN_LABELS:
-                text = word_boundaries.repair(text)
+                text = word_boundaries.repair_sentences(word_boundaries.repair(text))
             elif low_label == 'title':
                 text = word_boundaries.repair_title(text)
             cleaned = _SPACE_RUN.sub(" ", text)
@@ -626,7 +626,8 @@ class Coalescer:
         for r in batch:
             pairs = [((accepted[r.future, j], True) if (r.future, j) in accepted else next(replies))
                      for j in range(len(r.items))]
-            texts = [t for t, _ in pairs]
+            pairs = [(restore_model_spacing(source, out) if out else out, ok)
+                     for (_, source, _), (out, ok) in zip(r.items, pairs)]
             if attempt < PLACEHOLDER_ATTEMPTS:
                 item_reasons: list[dict] = []
                 for (_, text, label), (out, ok_id) in zip(r.items, pairs):
@@ -1063,6 +1064,28 @@ def restore_identifiers(output: str, mapping: dict[str, str]) -> tuple[str, bool
                 out = out.replace(key + suf, key, 1)
         out = out.replace(key, raw_slice)
     return out, ok
+
+
+def restore_model_spacing(source: str, output: str) -> str:
+    """Separate a model number and size only when the source proves the split."""
+    if not re.search(r"\d{2,}(?:\.\d+)?[A-Z]", output):
+        return output
+    plain = _MARKUP_TAG_SPLIT.sub("", source).replace("‑", "-").replace("‐", "-")
+    plain = word_boundaries.repair(plain)
+    choices = {}
+    for name, size in word_boundaries.MODEL_SIZE.findall(plain):
+        joined = name + size
+        if joined in plain:
+            continue
+        choices.setdefault(joined, set()).add(len(name))
+    for joined, offsets in choices.items():
+        if len(offsets) != 1:
+            continue
+        cut = next(iter(offsets))
+        token = re.escape(joined).replace(r"\-", "[-‑‐]")
+        output = re.sub(r"(?<![A-Za-z0-9_./-])" + token + r"(?![A-Za-z0-9_/])",
+                        lambda m: m[0][:cut] + " " + m[0][cut:], output)
+    return output
 
 
 def missing_numbers(source: str, output: str) -> list[str]:

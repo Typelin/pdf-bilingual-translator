@@ -314,7 +314,16 @@ class Updater:
             shutil.rmtree(tmp, ignore_errors=True)
             shutil.rmtree(staging, ignore_errors=True)
             z.extractall(tmp)
-        (tmp / TOP).replace(staging)
+        # Windows can briefly hold a file open after extraction. Retry only
+        # the atomic rename; never extract over a live or half-staged tree.
+        for delay in (0.1, 0.2, 0.4, 0.8, 1.6, None):
+            try:
+                (tmp / TOP).replace(staging)
+                break
+            except PermissionError as exc:
+                if delay is None:
+                    raise UpdateError("更新暫存資料夾無法更名，請關閉正在使用該資料夾的程式後重試。") from exc
+                time.sleep(delay)
         shutil.rmtree(tmp, ignore_errors=True)
         return staging
 

@@ -966,7 +966,9 @@ function openTranslateDialog(doc, after) {
   const prev = doc.result;
   const job = doc.job || {};
   const resumable = ["cancelled", "interrupted", "error"].includes(job.status);
-  const defaultSpec = resumable ? (job.requested || job.pages || "") : "";
+  const retryFresh = resumable && job.ignore_cache && profiles.some((p) =>
+    p.id === job.profile_id && (p.model || p.engine || "") === job.model);
+  const defaultSpec = resumable ? (job.remaining_pages || job.requested || job.pages || "") : "";
   const dlg = document.createElement("dialog");
   dlg.className = "sheet";
   const langs = S.server.source_langs;
@@ -991,8 +993,8 @@ function openTranslateDialog(doc, after) {
             <select class="select" id="tr-profile">${profiles.map((p) => `<option value="${p.id}" ${p.id === activeId ? "selected" : ""}>${esc(p.name)}${p.kind === "free" ? "（免費備用）" : ""}</option>`).join("")}</select>
           </div>
         </div>
-        <div class="notice small" id="tr-note"></div>
-        <label class="check"><input type="checkbox" id="tr-nocache"> 略過快取，只重翻這次選取的頁面（可能重新計費）</label>
+        <div class="notice small" id="tr-note" aria-live="polite"></div>
+        <label class="check"><input type="checkbox" id="tr-nocache" ${retryFresh ? "checked" : ""}> 略過快取，重翻所選頁面（可能重新計費）</label>
         <div id="tr-error"></div>
       </div>
       <div class="sheet-foot">
@@ -1001,6 +1003,12 @@ function openTranslateDialog(doc, after) {
       </div>
     </form>`;
   document.body.append(dlg);
+  const preserveOthers = () => {
+    const p = profiles.find((x) => x.id === $("#tr-profile", dlg).value);
+    return !!(prev?.has_mono && prev.profile_id === p?.id && prev.model === (p.model || p.engine || "")
+      && (prev.lang_in || "en") === $("#tr-lang", dlg).value && $("#tr-nocache", dlg).checked
+      && $('input[name="range"]:checked', dlg).value === "some");
+  };
   const note = () => {
     const pid = $("#tr-profile", dlg).value;
     const langVal = $("#tr-lang", dlg).value;
@@ -1009,8 +1017,13 @@ function openTranslateDialog(doc, after) {
     else if (langVal === "auto") parts.push("會先偵測語言：純繁中直接保留，混雜簡字或簡中轉為台灣繁中。");
     const p = profiles.find((x) => x.id === pid);
     const changed = prev && prev.profile_id === pid && prev.model !== (p?.model || p?.engine || "");
-    $("#tr-go", dlg).textContent = changed ? "重新翻譯選取範圍" : resumable ? "接續翻譯" : "開始翻譯";
-    if (changed) parts.push(prev.model
+    $("#tr-go", dlg).textContent = preserveOthers() ? "只重翻指定頁" : changed || $("#tr-nocache", dlg).checked ? "重新翻譯選取範圍" : resumable ? "接續翻譯" : "開始翻譯";
+    if (preserveOthers()) {
+      if (retryFresh && job.remaining_pages && $("#tr-pages", dlg).value.trim() === job.remaining_pages)
+        parts.push("已填入上次尚未重翻的頁碼。");
+      parts.push("只替換指定頁的譯文，其他頁的譯文會保留。");
+    }
+    else if (changed) parts.push(prev.model
       ? `模型已從「${esc(prev.model)}」改為「${esc(p.model || p.engine)}」。選取範圍會重新翻譯並取代舊譯本，可能重新計費。`
       : "舊譯本未記錄模型，無法安全接續。這次會重翻選取範圍並取代舊譯本，可能重新計費。");
     else if (prev && prev.profile_id === pid && (prev.lang_in || "en") === $("#tr-lang", dlg).value && !$("#tr-nocache", dlg).checked) parts.push(`之前翻過的${pagesLabel(prev.pages, doc.pages)}會一起保留。未命中快取的段落可能重新計費。`);
@@ -1019,21 +1032,22 @@ function openTranslateDialog(doc, after) {
     $("#tr-note", dlg).innerHTML = parts.join("<br>");
   };
   note();
-  $$('input[name="range"]', dlg).forEach((r) => r.onchange = () => { const some = $('input[name="range"]:checked', dlg).value === "some"; $("#tr-pages", dlg).disabled = !some; if (some) $("#tr-pages", dlg).focus(); });
+  $$('input[name="range"]', dlg).forEach((r) => r.onchange = () => { const some = $('input[name="range"]:checked', dlg).value === "some"; $("#tr-pages", dlg).disabled = !some; if (some) $("#tr-pages", dlg).focus(); note(); });
   $("#tr-profile", dlg).onchange = note;
   $("#tr-lang", dlg).onchange = note;
   $("#tr-nocache", dlg).onchange = note;
+  $("#tr-pages", dlg).oninput = note;
   $("#tr-cancel", dlg).onclick = () => dlg.close();
   dlg.addEventListener("close", () => dlg.remove());
   $("form", dlg).onsubmit = async (e) => {
     e.preventDefault();
     const some = $('input[name="range"]:checked', dlg).value === "some";
     const pages = some ? $("#tr-pages", dlg).value.trim() : "all";
-    if (some && !pages) { $("#tr-error", dlg).innerHTML = '<div class="notice bad">請輸入頁碼，例如 1-5,8</div>'; return; }
+    if (some && (!pages || pages.toLowerCase() === "all")) { $("#tr-error", dlg).innerHTML = '<div class="notice bad">請輸入頁碼，例如 1-5,8</div>'; return; }
     $("#tr-go", dlg).disabled = true;
     try {
       const chosen = profiles.find((p) => p.id === $("#tr-profile", dlg).value);
-      await api(`/api/docs/${doc.id}/translate`, { json: { pages, expected_model: chosen.model || chosen.engine || "", lang_in: $("#tr-lang", dlg).value, profile_id: $("#tr-profile", dlg).value, ignore_cache: $("#tr-nocache", dlg).checked } });
+      await api(`/api/docs/${doc.id}/translate`, { json: { pages, expected_model: chosen.model || chosen.engine || "", lang_in: $("#tr-lang", dlg).value, profile_id: $("#tr-profile", dlg).value, ignore_cache: $("#tr-nocache", dlg).checked, preserve_other_pages: preserveOthers() } });
       dlg.close();
       toast("已開始翻譯，可以先去閱讀原文");
       after?.();

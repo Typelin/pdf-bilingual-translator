@@ -153,10 +153,11 @@ def _classify_pages(pdf_path: Path, pages: list[int] | None = None) -> list[str]
         targets = [p - 1 for p in pages if 1 <= p <= doc.page_count] if pages else list(range(doc.page_count))
         for idx in targets:
             t = (doc[idx].get_text() or "").strip()
-            # Skip blank / image-only pages with minimal text so they neither
-            # trigger false English translation nor mask another page's language.
-            if len(_HAN.findall(t)) + len(_LATIN.findall(t)) + len(_KANA.findall(t)) + len(_HANGUL.findall(t)) < 10:
-                continue
+            # Keep short English headings, but ignore page labels and blank pages.
+            letters = sum(len(pattern.findall(t)) for pattern in (_HAN, _LATIN, _KANA, _HANGUL))
+            if letters < 10:
+                if not re.search(r"[A-Za-z]{2,}", t) or re.fullmatch(r"(?i)page\s*\d+(?:\s*(?:/|of)\s*\d+)?", t):
+                    continue
             kinds.append(detect_text(t))
     return kinds
 

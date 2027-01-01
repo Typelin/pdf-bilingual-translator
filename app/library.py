@@ -25,7 +25,7 @@ import terms
 import zh_policy
 from engine_patches import FAIL_FILE_ENV
 from storage import publish
-from pdf_merge import assemble_files
+from pdf_merge import assemble_files, polish_files
 from pdf_style import FONTS, LAYOUT_VERSION, choices, normalize, style_files
 
 logger = logging.getLogger(__name__)
@@ -60,6 +60,21 @@ SOURCE_LANGS = {
 TARGET_LANG = "zh-TW"
 
 PAGE_SPEC = re.compile(r"^\s*\d+(\s*-\s*\d+)?(\s*,\s*\d+(\s*-\s*\d+)?)*\s*$")
+
+
+def short_text_pages(path: Path, pages: list[int]) -> bool:
+    """Avoid false scan detection only for sparse, visible, text-only pages."""
+    with pymupdf.open(path) as doc:
+        for number in pages:
+            page = doc[number - 1]
+            # A raster image, vector outlines or a hidden OCR layer is ambiguous.
+            ops = page.get_bboxlog()
+            if not ops or any(kind not in ("fill-text", "stroke-text") for kind, _ in ops):
+                return False
+            text = page.get_text().strip()
+            if len(text) > 250 or not any(ch.isalpha() for ch in text):
+                return False
+    return bool(pages)
 
 
 def parse_pages(spec: str | None, page_count: int) -> str | None:
@@ -138,7 +153,9 @@ def _norm(text: str) -> str:
 
 def _lines(page: pymupdf.Page) -> list[tuple[pymupdf.Rect, list[dict[str, Any]]]]:
     out = []
-    for block in page.get_text("dict")["blocks"]:
+    # Text-only lookups must not decode embedded figures into memory.
+    flags = pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES
+    for block in page.get_text("dict", flags=flags)["blocks"]:
         for line in block.get("lines", []):
             spans = [s for s in line["spans"] if s["text"].strip()]
             if spans:
@@ -210,7 +227,9 @@ def toc_details(original: Path, mono: Path | None, pages: set[int] | None) -> di
                     y = opage.rect.height - target.y
                 if y is not None:
                     ys[-1] = round(min(1.0, max(0.0, y / opage.rect.height)), 4)
-                lines = cache.setdefault(("o", page), _lines(opage))
+                if ("o", page) not in cache:
+                    cache["o", page] = _lines(opage)
+                lines = cache["o", page]
                 best = None
                 for i, (rect, spans) in enumerate(lines):
                     acc, area, j = _norm("".join(s["text"] for s in spans)), pymupdf.Rect(rect), i
@@ -245,7 +264,9 @@ def toc_details(original: Path, mono: Path | None, pages: set[int] | None) -> di
                             numbers[-1] = m.group(1)
                 if dst is None or page > dst.page_count or (pages is not None and page not in pages):
                     continue
-                text = _band_text(cache.setdefault(("t", page), _lines(dst[page - 1])), area, bold)
+                if ("t", page) not in cache:
+                    cache["t", page] = _lines(dst[page - 1])
+                text = _band_text(cache["t", page], area, bold)
                 if not _SECTION_NO.match(title):
                     text = _SECTION_NO.sub("", text)
                 if _CJK.search(text) and len(text) <= max(80, len(title) * 2):
@@ -383,15 +404,26 @@ class Library:
         if not isinstance(entry, dict) or entry.get("layout") != LAYOUT_VERSION:
             return False
         name = entry.get("variant", "")
-        if name == "":
-            return True
-        return (bool(re.fullmatch(r"style-[a-z0-9_]+", name))
-                and (doc_dir / name / "translated.pdf").is_file() and (doc_dir / name / "bilingual.pdf").is_file())
+        if not isinstance(name, str) or (name and not re.fullmatch(r"style-[a-z0-9_]+", name)):
+            return False
+        try:
+            return all((doc_dir / name / f).is_file() and (doc_dir / name / f).stat().st_size > 0
+                       for f in ("translated.pdf", "bilingual.pdf"))
+        except OSError:
+            return False
 
     def _cached_font(self, doc_id: str, font: str):
         result = self.get(doc_id).get("result") or {}
         entry = (result.get("font_cache") or {}).get(font)
         return entry if self._variant_ok(self.dir(doc_id), entry) else None
+
+    def _discard_unused_style(self, doc_id: str, result: dict, entry) -> None:
+        # A failed save leaves the old result authoritative, including cached files.
+        if not isinstance(entry, dict) or not entry.get("variant"):
+            return
+        refs = (result, *(result.get("font_cache") or {}).values())
+        if not any(isinstance(ref, dict) and ref.get("variant") == entry["variant"] for ref in refs):
+            self._drop_variant(doc_id, entry)
 
     def _swap_font(self, doc_id: str, font: str, entry: dict) -> dict:
         """Make a prepared variant current; the previous one joins the cache."""
@@ -400,15 +432,19 @@ class Library:
         cache = {k: v for k, v in (result.get("font_cache") or {}).items() if k != font}
         current = {"variant": result.get("variant", ""), "layout": (result.get("style_stats") or {}).get("layout"),
                    "stats": result.get("style_stats")}
-        if self._variant_ok(self.dir(doc_id), current):
-            cache[result.get("font") or "auto"] = current
+        previous_font = result.get("font") or "auto"
+        if previous_font != font and self._variant_ok(self.dir(doc_id), current):
+            cache[previous_font] = current
         meta["result"] = {**result, "font": font, "styled_at": time.time(), "variant": entry["variant"],
                           "style_stats": entry["stats"], "font_cache": cache}
         try:
             self.save(doc_id)
         except OSError:
             meta["result"] = result
+            self._discard_unused_style(doc_id, result, entry)
             raise
+        for old in (current, (result.get("font_cache") or {}).get(font)):
+            self._discard_unused_style(doc_id, meta["result"], old)
         return meta
 
     async def _render_font(self, doc_id: str, font: str) -> dict:
@@ -431,7 +467,7 @@ class Library:
 
     def _drop_variant(self, doc_id: str, entry) -> None:
         name = (entry or {}).get("variant", "")
-        if re.fullmatch(r"style-[a-z0-9_]+", name):
+        if isinstance(name, str) and re.fullmatch(r"style-[a-z0-9_]+", name):
             shutil.rmtree(self.dir(doc_id) / name, ignore_errors=True)
 
     async def change_font(self, doc_id: str, font: str) -> dict:
@@ -444,8 +480,8 @@ class Library:
             raise ValueError("此電腦尚未安裝這個字型，請改用其他字型")
         if doc_id in self.styling or (meta.get("job") or {}).get("status") in ("running", "queued"):
             raise ValueError("文件處理中，請稍後再試")
-        if (result.get("font") == font and (result.get("style_stats") or {}).get("layout") == LAYOUT_VERSION
-                and self.rendered_path(doc_id, "mono").exists()):
+        active = {"variant": result.get("variant", ""), "layout": (result.get("style_stats") or {}).get("layout")}
+        if result.get("font") == font and self._variant_ok(self.dir(doc_id), active):
             return meta
         self.styling.add(doc_id)
         try:
@@ -479,6 +515,10 @@ class Library:
     async def _warm(self, doc_id: str) -> None:
         try:
             for c in choices():
+                # Finish the active render, then let the requested font go first.
+                # change_font restarts warm-up after publishing the selection.
+                if doc_id in self.styling:
+                    return
                 meta = self.docs.get(doc_id)
                 result = (meta or {}).get("result") or {}
                 if (not result.get("has_mono") or (meta.get("job") or {}).get("status") in ("running", "queued")):
@@ -500,15 +540,16 @@ class Library:
                     self._drop_variant(doc_id, entry)
                     return
                 cache = dict(result.get("font_cache") or {})
-                self._drop_variant(doc_id, cache.get(font))
+                previous = cache.get(font)
                 cache[font] = entry
                 meta["result"] = {**result, "font_cache": cache}
                 try:
                     self.save(doc_id)
                 except OSError:
                     meta["result"] = result
-                    self._drop_variant(doc_id, entry)
+                    self._discard_unused_style(doc_id, result, entry)
                     return
+                self._discard_unused_style(doc_id, meta["result"], previous)
         finally:
             self.warming.pop(doc_id, None)
 
@@ -529,9 +570,10 @@ class Library:
         def part(key: str) -> int:
             return sum(int((u or {}).get(key) or 0) for u in usage.values())
         entry = {
+            "job_id": job.get("usage_id"),
             "at": time.time(), "doc_id": meta["id"], "doc_name": meta.get("name", ""),
             "profile_id": job.get("profile_id"), "profile_name": job.get("profile_name"),
-            "kind": job.get("profile_kind"), "model": job.get("model", ""), "pages": job.get("pages"),
+            "kind": job.get("profile_kind"), "model": job.get("model", ""), "pages": job.get("usage_pages", job.get("todo", job.get("pages"))),
             "prompt": part("prompt"), "completion": part("completion"),
             "cache_hit": part("cache_hit_prompt"), "total": part("total"),
             "term_total": int((usage.get("term") or {}).get("total") or 0),
@@ -540,13 +582,22 @@ class Library:
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
     def usage_report(self) -> dict[str, Any]:
-        entries: list[dict[str, Any]] = []
-        if self.usage_file.exists():
-            for line in self.usage_file.read_text("utf-8").splitlines():
-                try:
-                    entries.append(json.loads(line))
-                except ValueError:
-                    continue
+        # Each row is a cumulative snapshot. Earlier releases wrote one
+        # row per job, without an ID, so keep every such row independently.
+        latest = {}
+        with self._lock:
+            lines = self.usage_file.read_text("utf-8").splitlines() if self.usage_file.exists() else []
+        for index, line in enumerate(lines):
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(entry, dict):
+                continue
+            key = entry.get("job_id") or index
+            latest.pop(key, None)
+            latest[key] = entry
+        entries = list(latest.values())
         # Inclusive local dates, including today. Use calendar midnights even
         # across month/year boundaries or a daylight-saving change.
         now = time.time()
@@ -706,6 +757,12 @@ class Library:
         shutil.rmtree(self.dir(doc_id), ignore_errors=True)
 
 
+def _chunk_progress(start, before, weight, fraction):
+    """Reserve 100% for publication, even after rounding to whole percentages."""
+    fraction = min(1.0, max(0.0, fraction))
+    return min(99.0, round(start + (100.0 - start) * (before + weight * fraction), 1))
+
+
 class JobManager:
     """Runs one translation at a time; the rest wait in a FIFO queue."""
 
@@ -730,7 +787,7 @@ class JobManager:
         self.library.save(doc_id)
 
     def submit(self, doc_id: str, pages: str | None, profile: dict, lang_in: str,
-               ignore_cache: bool = False, requested: str | None = None) -> None:
+               ignore_cache: bool = False, requested: str | None = None, *, preserve_other_pages: bool = False) -> None:
         meta = self.library.get(doc_id)
         if doc_id in self.library.styling:
             raise ValueError("正在套用字型，請稍後再試")
@@ -745,6 +802,7 @@ class JobManager:
             "requested": requested if requested is not None else pages,
             "lang_in": lang_in,
             "ignore_cache": ignore_cache,
+            "preserve_other_pages": preserve_other_pages,
             "profile_id": profile["id"],
             "profile_name": profile["name"],
             "profile_kind": profile.get("kind"),
@@ -797,6 +855,27 @@ class JobManager:
                     except OSError:
                         logger.exception("cannot persist failed job %s", doc_id)
 
+    @staticmethod
+    async def _prepare_input(original, work, plans, indices, job):
+        # A cancelled to_thread call keeps running. Stop between pages and
+        # close the file before another job can reuse this document's folder.
+        stop = threading.Event()
+        loop = asyncio.get_running_loop()
+
+        def report(stage, current, count):
+            if stop.is_set():
+                raise asyncio.CancelledError
+            loop.call_soon_threadsafe(job.update, {"stage": f"準備文件：{stage}（{current}/{count}）"})
+
+        task = asyncio.create_task(asyncio.to_thread(
+            font_unshare.engine_input, original, work, plans, indices=indices, progress=report))
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            stop.set()
+            await asyncio.gather(task, return_exceptions=True)
+            raise
+
     # ---- one job: glossary once, then pages a few at a time ------------------
     async def _translate(self, doc_id: str) -> None:
         meta = self.library.get(doc_id)
@@ -811,11 +890,17 @@ class JobManager:
         original = self.library.path(doc_id, "original")
         mono_path = self.library.path(doc_id, "mono")
         requested = spec_to_set(job.get("requested"), total)
+        preserve = job.get("preserve_other_pages", False)
+        prev = meta.get("result") or {}
+        if preserve and not (prev.get("has_mono") and mono_path.is_file()
+                             and prev.get("model") == job["model"] and prev.get("profile_id") == job["profile_id"]
+                             and prev.get("lang_in", "en") == job["lang_in"]):
+            raise ValueError("無法保留其他頁，請重新確認舊譯本與翻譯設定。")
         zh_mode, engine_lang_in = await asyncio.to_thread(
             zh_policy.resolve_lang, job["lang_in"], original, sorted(requested))
         if zh_mode == "passthrough":
             prev = meta.get("result") or {}
-            keep = bool(not job.get("ignore_cache") and prev.get("has_mono") and mono_path.is_file())
+            keep = preserve or bool(not job.get("ignore_cache") and prev.get("has_mono") and mono_path.is_file())
             kept = spec_to_set(prev.get("pages"), total) if keep else set()
             chunk = sorted(requested)
             target = kept | requested
@@ -857,11 +942,11 @@ class JobManager:
 
         prev = meta.get("result") or {}
         # Same service and language, cache allowed: keep earlier pages, translate only the rest.
-        keep = bool(not job.get("ignore_cache") and prev.get("has_mono") and mono_path.is_file()
+        keep = preserve or bool(not job.get("ignore_cache") and prev.get("has_mono") and mono_path.is_file()
                     and prev.get("model") == job["model"]
                     and prev.get("profile_id") == job["profile_id"] and prev.get("lang_in", "en") == job["lang_in"])
         kept = spec_to_set(prev.get("pages"), total) if keep else set()
-        todo = translation_todo(requested, kept, passthrough_pages(prev, total) if keep else set())
+        todo = sorted(requested) if preserve else translation_todo(requested, kept, passthrough_pages(prev, total) if keep else set())
         target = kept | requested
         job.update(pages=set_to_spec(target, total), todo=set_to_spec(set(todo), total), done_pages="")
 
@@ -881,6 +966,19 @@ class JobManager:
         os.environ[batching.TITLE_ENV] = title
 
         usage: dict[str, dict[str, int]] = {}
+        job["usage_id"] = uuid.uuid4().hex
+        recorded = 0
+
+        def checkpoint():
+            nonlocal recorded
+            amount = sum((v or {}).get("total", 0) for v in usage.values())
+            if amount > recorded:
+                try:
+                    self.library.record_usage(meta, job, usage)
+                    recorded = amount
+                except OSError:
+                    logger.exception("cannot record token usage for %s", doc_id)
+
         state = {"keep": keep, "done": set(), "variant_dirs": []}
         import word_boundaries, engine_aliases
         try:
@@ -898,19 +996,20 @@ class JobManager:
                     os.environ[word_boundaries.ENV_UNDERSCORES] = us_pairs
                 except (RuntimeError, ValueError, OSError, IndexError, TypeError):
                     logger.debug('skipping source underscore hints', exc_info=True)
-            glossary_csv = await self._glossary(doc_id, job, sorted(target), title, usage, engine_lang_in)
+            glossary_csv = await self._glossary(doc_id, job, todo if preserve else sorted(target), title, usage, engine_lang_in)
+            checkpoint()
             # The engine only reads font metrics correctly on the first page that
             # uses a font object (font_unshare.py); give each page its own.
             self._set_job(doc_id, stage="準備文件")
             formula_plans = {}
-            engine_pdf = await asyncio.to_thread(font_unshare.engine_input, original, out_dir / "input", formula_plans)
+            engine_pdf = await self._prepare_input(
+                original, out_dir / "input", formula_plans, [n - 1 for n in todo], job)
             plan, i, size = [], 0, 2
             while i < len(todo):
                 plan.append(todo[i:i + size])
                 i += size
                 size = min(size * 2, 16)
             start = float(job.get("progress") or 0.0)
-            span = 100.0 - start
             for k, chunk in enumerate(plan):
                 label = set_to_spec(set(chunk), total) or "全部"
                 before = len(state["done"]) / len(todo)
@@ -918,23 +1017,34 @@ class JobManager:
                 chunk_dir = out_dir / f"part{k}"
                 chunk_dir.mkdir()
                 os.environ[engine_aliases.ENV] = str(chunk_dir)
+                if engine_lang_in == 'en':
+                    try:
+                        await asyncio.to_thread(word_boundaries.write_sentence_source, original, chunk, chunk_dir)
+                    except (RuntimeError, ValueError, OSError, IndexError, TypeError):
+                        logger.debug("skipping sentence spacing hints", exc_info=True)
                 settings = self.build_settings(job["profile_id"], chunk_dir, set_to_spec(set(chunk), total), engine_lang_in)
+                if await asyncio.to_thread(short_text_pages, original, chunk):
+                    settings.pdf.skip_scanned_detection = True
                 settings.translation.ignore_cache = bool(job.get("ignore_cache"))
                 settings.translation.no_auto_extract_glossary = True
                 if glossary_csv:
                     settings.translation.glossaries = str(glossary_csv)
-                self._set_job(doc_id, stage=f"翻譯第 {label} 頁：準備中", progress=round(start + span * before, 1))
+                self._set_job(doc_id, stage=f"翻譯第 {label} 頁：準備中", progress=_chunk_progress(start, before, weight, 0))
 
                 def progress(frac: float, stage: str) -> None:
-                    job.update(progress=round(start + span * (before + weight * frac), 1),
+                    job.update(progress=_chunk_progress(start, before, weight, .9 * min(1., frac)),
                                stage=f"翻譯第 {label} 頁：{stage}")
 
                 mono, chunk_usage = await self._engine(doc_id, settings, engine_pdf, fail_file, progress)
                 _add_usage(usage, chunk_usage)
+                job["usage_pages"] = set_to_spec(state["done"] | set(chunk), total)
+                checkpoint()
+                job.update(stage=f"修整第 {label} 頁的文字與版面", progress=_chunk_progress(start, before, weight, .90))
+                await polish_files(mono, engine_pdf, chunk)
                 if formula_plans:
                     import formula_restore
                     mono = await asyncio.to_thread(formula_restore.restore_file, mono, original, formula_plans, chunk)
-                job.update(stage=f"把第 {label} 頁加入譯文")
+                job.update(stage=f"把第 {label} 頁加入譯文", progress=_chunk_progress(start, before, weight, .97))
                 await self._merge(doc_id, meta, job, chunk, mono, state, prev, usage, last=k == len(plan) - 1)
                 shutil.rmtree(chunk_dir, ignore_errors=True)
             if meta.get("result"):
@@ -950,11 +1060,7 @@ class JobManager:
             os.environ.pop(word_boundaries.ENV, None)
             os.environ.pop(word_boundaries.ENV_UNDERSCORES, None)
             os.environ.pop(batching.MODE_ENV, None)
-            if any((u or {}).get("total") for u in usage.values()):
-                try:
-                    self.library.record_usage(meta, job, usage)
-                except OSError:
-                    logger.exception("cannot record token usage for %s", doc_id)
+            checkpoint()
             current = (meta.get("result") or {}).get("variant", "")
             for d in doc_dir.glob("style-*"):
                 if d.name != current and d.is_dir() and d in state["variant_dirs"]:
@@ -971,7 +1077,7 @@ class JobManager:
             return None
         path = terms.store_path(self.library.dir(doc_id), job["profile_id"], lang, job["model"])
         seen, entries, _ = terms.load(path)
-        if job.get("ignore_cache"):
+        if job.get("ignore_cache") and not job.get("preserve_other_pages"):
             seen, entries = set(), {}
         new = [n for n in pages if n not in seen]
         csv_path = path.with_suffix(".csv")
@@ -1024,15 +1130,7 @@ class JobManager:
                     mono = getattr(result, "mono_pdf_path", None)
                     if not (mono and Path(mono).is_file()):
                         raise RuntimeError("翻譯引擎沒有產生譯文 PDF")
-                    mono = Path(mono)
-                    import fixes, reflow, text_color, text_layer
-                    if fixes.on("textcolor"):
-                        text_color.fix_file(mono, original)
-                    if fixes.on("reflow"):
-                        reflow.fix_file(mono, original)
-                    if fixes.on("textlayer"):
-                        text_layer.fix_file(mono, original)
-                    return mono, event.get("token_usage") or {}
+                    return Path(mono), event.get("token_usage") or {}
             raise RuntimeError("翻譯引擎沒有回傳結果就結束了")
 
         stream = asyncio.create_task(run())
@@ -1109,6 +1207,11 @@ class JobManager:
             meta["result"]["passthrough_pages"] = set_to_spec(originals, total)
             meta["result"]["mode"] = "passthrough_partial"
         job["done_pages"] = set_to_spec(state["done"], total)
+        if job.get("ignore_cache"):
+            # Existing translations do not indicate which pages were replaced
+            # by this job. Persist the remaining selection with each checkpoint.
+            remaining = spec_to_set(job["requested"], total) - state["done"]
+            job["remaining_pages"] = set_to_spec(remaining, total)
         self.library.save(doc_id)
         if re.fullmatch(r"style-[a-z0-9_]+", old):
             shutil.rmtree(doc_dir / old, ignore_errors=True)

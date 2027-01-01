@@ -15,6 +15,10 @@ from pathlib import Path
 import pymupdf as fitz
 import uharfbuzz as hb
 
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+import drawing_bounds
+
 FONTS = {
     "auto": ("原稿風格", None, 0),
     "kai": ("正式格式（標楷體）", "kaiu.ttf", 0),
@@ -23,7 +27,7 @@ FONTS = {
     "ming": ("新細明體", "mingliu.ttc", 1),
 }
 FONT_DIR = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts"
-LAYOUT_VERSION = 13
+LAYOUT_VERSION = 14
 # Earlier builds offered YaHei, whose glyph shapes follow mainland standards.
 ALIASES = {"yahei": "jhenghei"}
 
@@ -342,7 +346,7 @@ def emphasis(source, page, rows):
         if under:
             # Match an existing underline by both endpoints and baseline.
             # Table borders, unrelated rules, and unmatched vectors stay intact.
-            for path in page.get_drawings():
+            for path in drawing_bounds.paths(page):
                 box = path["rect"]
                 if (len(path["items"]) == 1 and path["items"][0][0] == "l" and box.height < .1
                         and abs(box.x0 - x) < 1.5 and abs(box.x1 - line["bbox"][2]) < 2
@@ -496,7 +500,7 @@ def row_offset(rows, x, y):
 
 def label_rows(source, page):
     """Match isolated labels and ruled table rows, leaving flowing paragraphs alone."""
-    borders = [p["rect"] for p in page.get_drawings()
+    borders = [p["rect"] for p in drawing_bounds.paths(page)
                if p["rect"].height < 1 and p["rect"].width > 60]
     labels = [line["spans"][0] for line in lines(source)]
     shifts = {}
@@ -784,7 +788,9 @@ def _destination(src, link, col=0):
     if kind == fitz.LINK_NAMED and link.get("nameddest"):
         # Named XYZ coordinates are in PDF space (bottom-left origin).
         # Resolve against the original before its page references disappear.
-        page, x, y = src.resolve_link("#nameddest=" + link["nameddest"])
+        # A literal ampersand in a citation key would start a new parameter.
+        from urllib.parse import quote
+        page, x, y = src.resolve_link("#nameddest=" + quote(link["nameddest"], safe=""))
         if not 0 <= page < len(src):
             return None
         # A null XYZ axis resolves to NaN. Passing that point to insert_link
@@ -1469,7 +1475,7 @@ def _linked_symbols(original, page, links, labels, rects):
         return
 
     def symbols(p):
-        for shape in p.get_drawings():
+        for shape in drawing_bounds.paths(p):
             r = shape['rect']
             if not (shape.get('fill') and 3 < r.width < 22 and 3 < r.height < 22):
                 continue
@@ -1801,16 +1807,15 @@ def _restore_uri_underlines(original, page, links, rects):
     """Redraw thin horizontal link underlines when the source URI had a stroked rule."""
     if not links or not rects or original.rotation or page.rotation:
         return 0
+    if not any(link.get("kind") == fitz.LINK_URI and rect is not None for link, rect in zip(links, rects)):
+        return 0
     src_rules = [
-        dr for dr in original.get_drawings()
+        dr for dr in drawing_bounds.paths(original)
         if dr["type"] == "s" and dr["rect"].height <= 1.5 and dr["rect"].width >= 15.0 and dr.get("color")
     ]
     if not src_rules:
         return 0
-    tgt_rules = [
-        dr["rect"] for dr in page.get_drawings()
-        if dr["rect"].height <= 1.5 and dr["rect"].width >= 10.0
-    ]
+    tgt_rules = None
     drawn = 0
     shape = page.new_shape()
     for link, rect in zip(links, rects):
@@ -1828,6 +1833,9 @@ def _restore_uri_underlines(original, page, links, rects):
                     break
         if style is None:
             continue
+        if tgt_rules is None:
+            tgt_rules = [dr["rect"] for dr in drawing_bounds.paths(page)
+                         if dr["rect"].height <= 1.5 and dr["rect"].width >= 10.0]
         col, width = style
         for part in (rect if isinstance(rect, tuple) else (rect,)):
             if part.width < 8.0 or part.height <= 0:
@@ -1861,7 +1869,8 @@ def restore_navigation(src, dest, columns=1, *, translated_boxes=None, selected=
         if columns == 1:
             for old in page.get_links():
                 if (old.get("kind") in (fitz.LINK_URI, fitz.LINK_GOTO, fitz.LINK_NAMED)
-                        or _bare_uri(dest, old)):
+                        or _bare_uri(dest, old)
+                        or (old.get("xref") and dest.xref_get_key(old["xref"], "A/S") == ("name", "/Launch"))):
                     page.delete_link(old)
         original = src[i]
         links = original.get_links()
@@ -1980,7 +1989,6 @@ async def style_files(original, translated, output, choice, pages):
 
 
 if __name__ == "__main__":
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
     spec = Path(sys.argv[1])
     src, mono, choice, pages = json.loads(spec.read_text("utf-8"))
     print(json.dumps(render(src, mono, spec.parent, choice, pages)))

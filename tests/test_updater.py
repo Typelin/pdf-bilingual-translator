@@ -162,6 +162,22 @@ class UpdaterTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("NEW.txt", U.Updater._root_files(staging))
         self.assertFalse(any(p.suffix in (".zip", ".part") for p in staging.parent.iterdir()))
 
+    async def test_transient_lock_after_extraction(self):
+        real_replace = Path.replace
+        attempts = []
+
+        def locked_once(path, target):
+            if path.name == U.TOP:
+                attempts.append(path)
+                if len(attempts) == 1:
+                    raise PermissionError("sharing violation")
+            return real_replace(path, target)
+
+        with patch.object(Path, "replace", locked_once):
+            result = await self._download(release_zip("1.2.0"))
+        self.assertEqual(result["status"], "ready")
+        self.assertEqual(len(attempts), 2)
+
     async def test_hash_mismatch_is_rejected(self):
         d = await self._download(release_zip("1.2.0"), published="0" * 64)
         self.assertEqual(d["status"], "error")

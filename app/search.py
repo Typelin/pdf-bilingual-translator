@@ -78,6 +78,7 @@ class PageIndex:
 
 def _index_page(page: pymupdf.Page) -> PageIndex:
     w, h = page.rect.width or 1, page.rect.height or 1
+    rotation = page.rotation_matrix if page.rotation else None
     idx = PageIndex()
     out: list[str] = []
     disp: list[str] = []
@@ -110,6 +111,8 @@ def _index_page(page: pymupdf.Page) -> PageIndex:
                         disp.append(" ")
                     continue
                 x0, y0, x1, y1 = c["bbox"]
+                if rotation is not None:
+                    x0, y0, x1, y1 = pymupdf.Rect(c["bbox"]) * rotation
                 for f in fold(ch):
                     if f.isspace() or f == "-":
                         brk = True
@@ -194,18 +197,22 @@ class DocIndex:
     def _whole(idx: PageIndex, i: int, n: int, qgaps: set[int]) -> bool:
         return all(not idx.gap[i + k] or k in qgaps for k in range(1, n))
 
+    @staticmethod
+    def _boundary(idx: PageIndex, start: int, end: int) -> bool:
+        return not (
+            (start and not idx.gap[start] and idx.text[start-1].isascii() and idx.text[start-1].isalnum())
+            or (end < len(idx.text) and not idx.gap[end] and idx.text[end].isascii() and idx.text[end].isalnum())
+        )
+
     def exact(self, q: str, qgaps: set[int], kind: str, out: list[dict[str, Any]], *, whole_word=False) -> None:
         for pno, idx in self.pages.items():
             start = 0
-            while len(out) < MAX_HITS:
+            while len(out) <= MAX_HITS:
                 i = idx.text.find(q, start)
                 if i < 0:
                     break
                 end = i + len(q)
-                if whole_word and q.isascii() and (
-                    (i and not idx.gap[i] and idx.text[i-1].isascii() and idx.text[i-1].isalnum())
-                    or (end < len(idx.text) and not idx.gap[end] and idx.text[end].isascii() and idx.text[end].isalnum())
-                ):
+                if whole_word and q.isascii() and not self._boundary(idx, i, end):
                     start = i + 1
                     continue
                 if not self._whole(idx, i, len(q), qgaps):
@@ -215,46 +222,69 @@ class DocIndex:
                             "snippet": _snippet(idx, [(i, i + len(q))])})
                 start = i + len(q)
 
-    def approx(self, terms: list[str], kind: str, out: list[dict[str, Any]]) -> None:
+    def approx(self, terms: list[str], kind: str, out: list[dict[str, Any]], *, whole_word=False) -> None:
         for pno, idx in self.pages.items():
             for blk in idx.blocks:
+                if len(out) > MAX_HITS:
+                    return
                 text = idx.text[blk.start:blk.end]
                 spans: list[tuple[int, int]] = []
                 for raw in terms:
                     t = compact_query(raw)
                     tg = query_gaps(raw)
                     found = [m.start() for m in re.finditer(re.escape(t), text)
-                             if self._whole(idx, blk.start + m.start(), len(t), tg)]
+                             if self._whole(idx, blk.start + m.start(), len(t), tg)
+                             and (not whole_word or not t.isascii()
+                                  or self._boundary(idx, blk.start + m.start(), blk.start + m.end()))]
                     if found:
                         spans += [(blk.start + f, blk.start + f + len(t)) for f in found[:3]]
                         continue
                     letters = sum(ch.isalpha() for ch in t)
                     if t.isascii() and letters >= 5:
                         k = 2 if letters >= 9 else 1
-                        hit = self._typo(text, t, k)
+                        hit = self._typo(text, t, k, idx if whole_word else None, blk.start)
                         if hit is not None:
                             spans.append((blk.start + hit[0], blk.start + hit[1]))
                             continue
                     spans = []
                     break
-                if not spans or len(out) >= MAX_HITS:
+                if not spans:
                     continue
                 spans.sort()
                 rects = [r for s, e in spans for r in _merge_boxes(idx, s, e)]
                 out.append({"page": pno, "kind": kind, "rects": rects, "snippet": _snippet(idx, spans), "approx": True})
 
     @staticmethod
-    def _typo(text: str, term: str, k: int) -> tuple[int, int] | None:
+    def _typo(text: str, term: str, k: int, idx=None, offset=0) -> tuple[int, int] | None:
         """Closest window to term within k edits; ties prefer the window nearest in length."""
         n = len(term)
         sizes = sorted({n + d for d in range(-k, k + 1) if n + d >= 3}, key=lambda z: (abs(z - n), -z))
         best: tuple[int, int, int] | None = None  # (distance, start, size)
-        for i in range(0, max(0, len(text) - n + k) + 1):
-            if text[i] != term[0] and (i + 1 >= len(text) or text[i + 1] != term[1]):
-                continue
+        # One of k+1 fragments must survive k edits. Leave a character
+        # between fragments so a transposition cannot damage two at once.
+        limit = len(text) - n + k + 1
+        if limit <= 0:
+            return None
+        starts = set()
+        for part in range(k + 1):
+            lo = part * (n + 1) // (k + 1)
+            hi = (part + 1) * (n + 1) // (k + 1) - 1
+            fragment = term[lo:hi]
+            if not fragment:
+                starts = range(limit)
+                break
+            pos = text.find(fragment)
+            while pos >= 0:
+                starts.update(range(max(0, pos - lo - k), min(limit, pos - lo + k + 1)))
+                pos = text.find(fragment, pos + 1)
+        for i in sorted(starts):
+            start = offset + i
             for size in sizes:
                 piece = text[i:i + size]
                 if len(piece) < size:
+                    continue
+                end = start + size
+                if idx and not DocIndex._boundary(idx, start, end):
                     continue
                 dist = _osa(piece, term, k)
                 if dist <= k and (best is None or dist < best[0]):
@@ -329,7 +359,7 @@ class SearchService:
 
     def _get(self, path: Path, pages: set[int] | None) -> DocIndex:
         st = path.stat()
-        key = (str(path), st.st_mtime_ns, st.st_size, tuple(sorted(pages)) if pages else None)
+        key = (str(path), st.st_mtime_ns, st.st_size, tuple(sorted(pages)) if pages is not None else None)
         with self._lock:
             if key in self._cache:
                 self._cache.move_to_end(key)
@@ -351,8 +381,12 @@ class SearchService:
         hits: list[dict[str, Any]] = []
         qgaps = query_gaps(query)
         counterparts = _counterparts(query, glossary)
+        truncated = False
         for kind, idx in indexes:
-            idx.exact(q, qgaps, kind, hits, whole_word=bool(counterparts))
+            side = []
+            idx.exact(q, qgaps, kind, side, whole_word=bool(counterparts))
+            truncated |= len(side) > MAX_HITS
+            hits.extend(side[:MAX_HITS])
         if hits and counterparts and {"orig", "trans"} <= dict(indexes).keys():
             _pair_hits(hits, dict(indexes), counterparts)
         approx = False
@@ -362,7 +396,10 @@ class SearchService:
             # A single term that is not there exactly only gets the typo pass.
             if terms:
                 for kind, idx in indexes:
-                    idx.approx(terms, kind, hits)
+                    side = []
+                    idx.approx(terms, kind, side, whole_word=bool(counterparts))
+                    truncated |= len(side) > MAX_HITS
+                    hits.extend(side[:MAX_HITS])
                 approx = bool(hits)
         hits.sort(key=lambda h: (h["page"], 0 if h["kind"] == "orig" else 1, h["rects"][0][1] if h["rects"] else 0))
-        return {"hits": hits[:MAX_HITS], "approx": approx, "truncated": len(hits) >= MAX_HITS}
+        return {"hits": hits, "approx": approx, "truncated": truncated}

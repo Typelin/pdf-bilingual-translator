@@ -15,6 +15,18 @@ _US_TOKEN = re.compile(r'[A-Za-z0-9][A-Za-z0-9-]*_[A-Za-z0-9][A-Za-z0-9_-]*')
 _TITLE = re.compile(r'^(\d{1,3}(?:\.\d{1,3}){0,5}\.?) *[ \n]([A-Z][A-Za-z ,\-]{7,110})$', re.M)
 
 
+MODEL_SIZE = re.compile(
+    r"(?<![A-Za-z0-9_./-])([A-Z][A-Za-z0-9]{1,15}-\d{1,4})[ \t\xa0]+"
+    r"(\d{1,6}(?:\.\d+)?(?:[KMBT]|GB|MB|GHz|MHz))(?![A-Za-z0-9_/])"
+)
+
+
+_JOINED_MODEL = re.compile(
+    r"(?<![A-Za-z0-9_./:@-])[A-Z][A-Za-z0-9]{1,15}-\d{2,10}(?:\.\d+)?"
+    r"(?:[KMBT]|GB|MB|GHz|MHz)(?![A-Za-z0-9_/])"
+)
+
+
 def collect(path, pages):
     import pymupdf as fitz
     variants = defaultdict(set)
@@ -25,6 +37,10 @@ def collect(path, pages):
             for block in doc[number-1].get_text('blocks'):
                 if block[6] != 0:
                     continue
+                text = block[4].replace("‑", "-").replace("‐", "-")
+                for name, size in MODEL_SIZE.findall(text):
+                    variants[name + size].add(name + " " + size)
+                words.update(m.casefold() for m in _JOINED_MODEL.findall(text))
                 words.update(w.casefold() for w in _WORD.findall(block[4]))
                 if len(titles) <= 200:
                     for number_text, heading in _TITLE.findall(block[4]):
@@ -115,18 +131,77 @@ def _index(payload):
         return {}
     if not isinstance(pairs,dict):
         return {}
-    return {k:v for k,v in pairs.items() if isinstance(v,str) and _TRIPLE.fullmatch(v)
+    return {k:v for k,v in pairs.items() if isinstance(v,str) and (_TRIPLE.fullmatch(v) or MODEL_SIZE.fullmatch(v))
             and v.replace(' ','',1)==k}
 
 
 _JOINED = re.compile(r'(?<![\w./:@-])[A-Z][a-zA-Z]{3,37} [a-z]{1,6}\.(?![\w/])')
 
 
+
+_SENTENCE = re.compile(r"(?<![\w./:@-])[a-z]{3,60}\.[A-Z][a-z]{1,59}(?![\w./:@(-])")
+_STYLE_BREAK = re.compile(r"(?<![\w./:@-])([a-z]{3,60}\.)(</style>)([A-Z][a-z]{1,59})(?![\w./:@(-])")
+_SENTENCE_FILE = 'source-sentences.txt'
+
+
+def write_sentence_source(path, pages, folder):
+    """Make original whitespace available to the engine for this chunk only."""
+    import pymupdf as fitz
+    with fitz.open(path) as doc:
+        lines = [doc[n-1].get_text() for n in pages]
+    text = '\n\n'.join(lines)
+    if len(text) <= 2_000_000 and re.search(r'[a-z]{3}\.\s+[A-Z][a-z]', text):
+        (folder / _SENTENCE_FILE).write_text(text, encoding='utf8')
+
+
+@lru_cache(maxsize=1)
+def _sentence_map(path, stamp):
+    try:
+        source = path.read_text(encoding='utf8')
+    except (OSError, UnicodeError):
+        return {}
+    candidates = defaultdict(set)
+    for m in re.finditer(r'(?<![\w./:@-])[a-z]{3,}\.[ \t\n]+[A-Z][a-z]+(?!\w)', source):
+        left, right = m[0].split()
+        before = re.search(r'(?:\b[a-z]+[ \t]+){1,3}$', source[max(0,m.start()-60):m.start()])
+        after = re.match(r'(?:[ \t]+[a-z]+\b){1,3}', source[m.end():m.end()+60])
+        prefix = before[0].split() if before else []
+        suffix = after[0].split() if after else []
+        for i in range(len(prefix)+1):
+            for j in range(len(suffix)+1):
+                words = prefix[i:] + [left, right] + suffix[:j]
+                candidates[''.join(words)].add(' '.join(words))
+    joined = set(re.findall(r'[a-z]{3,60}\.[A-Z][a-z]{1,59}', source))
+    return {k: next(iter(v)) for k,v in candidates.items() if len(v)==1 and k not in joined}
+
+
+def repair_sentences(text):
+    # Engine aliases and source evidence share the current temporary chunk directory.
+    from pathlib import Path
+    folder = os.environ.get('PDF_TRANSLATOR_GLYPH_DIR')
+    if not folder or '<code' in text.lower() or not (_SENTENCE.search(text) or _STYLE_BREAK.search(text)):
+        return text
+    path = Path(folder) / _SENTENCE_FILE
+    try:
+        pairs = _sentence_map(path, path.stat().st_mtime_ns)
+    except OSError:
+        return text
+    def separate_style(match):
+        left, tag, right = match.groups()
+        if pairs.get(left + right) == left + ' ' + right:
+            return left + tag + ' ' + right
+        return match[0]
+
+    text = _STYLE_BREAK.sub(separate_style, text)
+    return _SENTENCE.sub(lambda m: pairs.get(m[0], m[0]), text)
+
 def repair(text):
     payload=os.environ.get(ENV,'')
     if not payload or len(payload)>8192:
         return text
     pairs=_index(payload)
+    if pairs and '-' in text:
+        text = _JOINED_MODEL.sub(lambda m: pairs.get(m[0], m[0]), text)
     return _JOINED.sub(lambda m:pairs.get(m[0],m[0]),text) if pairs else text
 
 

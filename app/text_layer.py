@@ -351,7 +351,7 @@ def _restore_missing_graphic_labels(page, src_doc, number: int) -> int:
     return restored
 
 
-def fix_file(path, source_path) -> int:
+def fix_file(path, source_path, *, indices=None) -> int:
     """Move translated text chunks above later per-line white background bands and restore dropped graphic labels."""
     try:
         src = pymupdf.open(str(source_path))
@@ -362,7 +362,7 @@ def fix_file(path, source_path) -> int:
     try:
         doc = pymupdf.open(str(path))
         try:
-            for number in range(min(doc.page_count, src.page_count)):
+            for number in (range(min(doc.page_count, src.page_count)) if indices is None else indices):
                 page = doc[number]
                 try:
                     xrefs = page.get_contents()
@@ -377,7 +377,9 @@ def fix_file(path, source_path) -> int:
                             moved += count
                             logger.debug("page %d: moved %d text chunks above white background bands", number + 1, count)
                             page = doc[number]
-                    restored = _restore_missing_graphic_labels(page, src, number)
+                    import native_figures
+                    moved += native_figures.restore(src, doc, [number + 1], plots=True)
+                    restored = _restore_missing_graphic_labels(doc[number], src, number)
                     if restored:
                         moved += restored
                         logger.debug("page %d: restored %d dropped graphic labels", number + 1, restored)

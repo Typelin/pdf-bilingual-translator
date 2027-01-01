@@ -20,6 +20,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import drawing_bounds
 import tempfile
 from pathlib import Path
 
@@ -984,7 +985,7 @@ def _apply_glyph_moves(data: bytes, height: float, moves) -> tuple[bytes, int]:
 def _fix_banner_lines(data: bytes, source_page, target_page) -> tuple[bytes, int]:
     """Re-center translated lines inside two-rule horizontal banner boxes."""
     rules = []
-    for dr in source_page.get_drawings():
+    for dr in drawing_bounds.paths(source_page):
         r = dr["rect"]
         if r.width <= 250.0 or r.height > 3.0:
             continue
@@ -1506,7 +1507,7 @@ def _fix_shrunk_table_lines(data: bytes, source_page, target_page) -> tuple[byte
     """Restore severely shrunk CJK continuation lines and echoed ASCII tokens in table cells."""
     h_rules = []
     v_rules = []
-    for dr in source_page.get_drawings():
+    for dr in drawing_bounds.paths(source_page):
         r = dr["rect"]
         if r.width > 18.0 and r.height <= 2.5:
             h_rules.append((r.x0, r.x1, 0.5 * (r.y0 + r.y1)))
@@ -1854,6 +1855,18 @@ def _math_hat_edits(data, source_page, target_page):
 
 
 def _fix_detached_hats(data: bytes, source_page, target_page, *, replay=False) -> tuple[bytes, int]:
+    import tex_marks
+    trace = source_page.get_texttrace()
+    data, rings = tex_marks.rings(source_page, target_page, data, trace)
+    data, accents = tex_marks.acute_words(source_page, target_page, data, trace)
+    rules = 0
+    if b' 0 l S 0 g 0 G n Q' in data:
+        data, rules = tex_marks.fractions(source_page, target_page, data, trace)
+    data, hats = _fix_circumflex(data, source_page, target_page, trace, replay)
+    return data, rings + accents + rules + hats
+
+
+def _fix_circumflex(data, source_page, target_page, source_trace, replay):
     """Re-center standalone circumflex hats (U+02C6) drawn left of their base variable.
 
     Some Word/MathType PDFs emit `^` as a separate glyph positioned via negative
@@ -1862,7 +1875,6 @@ def _fix_detached_hats(data: bytes, source_page, target_page, *, replay=False) -
     immediately before the variable (`^ X`). Center it over the variable (or over
     the first letter inside `1(X=X)` when the source hat sits over a letter).
     """
-    source_trace = source_page.get_texttrace()
     src_has_hat = any(
         chr(code) == "\u02c6"
         for sp in source_trace if sp.get("type") != 3
@@ -2318,7 +2330,7 @@ def _fix_same_line_collisions(data: bytes, target_page, source_page=None) -> tup
         nonlocal v_rules
         if v_rules is None:
             v_rules = [
-                dr["rect"] for dr in target_page.get_drawings()
+                dr["rect"] for dr in drawing_bounds.paths(target_page)
                 if dr["rect"].width <= 2.5 and dr["rect"].height >= 12.0
             ]
         lo, hi = min(x0, x1), max(x0, x1)
@@ -2731,7 +2743,7 @@ def _nudge_rule_crossing_rows(data: bytes, target_page) -> tuple[bytes, int]:
     if not data or b"BT" not in data:
         return data, 0
     rules = [
-        dr["rect"] for dr in target_page.get_drawings()
+        dr["rect"] for dr in drawing_bounds.paths(target_page)
         if dr["rect"].height <= 1.8 and dr["rect"].width >= 80.0
     ]
     if len(rules) < 2:
@@ -2810,7 +2822,7 @@ def _align_table_row_baselines(data: bytes, source_page, target_page) -> tuple[b
         nonlocal h_rules
         if h_rules is None:
             h_rules = [
-                dr["rect"] for dr in target_page.get_drawings()
+                dr["rect"] for dr in drawing_bounds.paths(target_page)
                 if dr["rect"].height <= 1.8 and dr["rect"].width >= 20.0
             ]
         return any(x0 < rr.x1 and x1 > rr.x0 and y_lo <= rr.y1 and y_hi >= rr.y0 for rr in h_rules)
@@ -2839,10 +2851,11 @@ def _align_table_row_baselines(data: bytes, source_page, target_page) -> tuple[b
         cx1 = max(g["right"] for g in cl)
         coy = sum(g["y"] for g in cl) / len(cl)
         csz = max(g["size"] for g in cl)
-        # Find a non-CJK sibling on the same row in target (to the right, <= 220pt away)
+        # A translated neighbour is reliable only for a short cell touching
+        # the rule below both columns. The original baselines must agree too.
         sib = None
         for other in tgt_runs:
-            if other is cl or _has_han(other):
+            if other is cl:
                 continue
             ox0 = min(g["x"] for g in other)
             ox1 = max(g["right"] for g in other)
@@ -2851,6 +2864,13 @@ def _align_table_row_baselines(data: bytes, source_page, target_page) -> tuple[b
             ooy = sum(g["y"] for g in other) / len(other)
             osz = max(g["size"] for g in other)
             if 1.2 <= coy - ooy <= 4.5 and abs(osz - csz) <= 1.0:
+                if _has_han(other) and not (
+                    len(cl) <= 8 and abs(osz - csz) < .3
+                    and _crosses_hrule(cx0, cx1, coy, coy + .12 * csz)
+                    and any(r.x0 <= cx0 and r.x1 >= ox1 and coy <= r.y0 <= coy + .12 * csz
+                            for r in h_rules)
+                ):
+                    continue
                 if any(
                     cx1 + 1.0 <= g["x"] and g["right"] <= ox0 - 1.0
                     and ooy - 2.0 <= g["y"] <= coy + 2.0
@@ -2965,7 +2985,7 @@ def _fix_vertical_cjk_overlaps(data: bytes, target_page, source_page=None) -> tu
         nonlocal h_rules
         if h_rules is None:
             h_rules = [
-                dr["rect"] for dr in target_page.get_drawings()
+                dr["rect"] for dr in drawing_bounds.paths(target_page)
                 if dr["rect"].height <= 1.8 and dr["rect"].width >= 20.0
             ]
         return any(x0 < rr.x1 and x1 > rr.x0 and y_lo <= rr.y1 and y_hi >= rr.y0 for rr in h_rules)
@@ -3118,8 +3138,34 @@ _SAFE_DRAW_OPS = ("BT", "Tf", "TD", "Tj", "ET")
 _WORD_BOUNDARY_BAD = frozenset("/._:@-‑—–\\")
 
 
+def _wrapped_prefix(left: str, right: str, source: str) -> str:
+    """Return a source-confirmed suffix to move to the continuation line."""
+    match = re.search(r"(?<![A-Za-z0-9_./:-])(\d{1,6}(?:\.\d+)?)$", left)
+    decimal = re.search(r"(?<![A-Za-z0-9_./:+-])\d{1,6}\.\d*$", left)
+    fraction = re.match(r"\d+", right)
+    if decimal and fraction:
+        value = re.escape(decimal[0] + fraction[0])
+        if re.search(r"(?<![\d.])" + value + r"(?!\d)", source):
+            return decimal[0]
+    unit = re.match(r"(?:GHz|MHz|GB|MB|[KMBT])(?![A-Za-z0-9_/])", right)
+    if match and unit:
+        number = match[1]
+        token = re.escape(number + unit[0])
+        if re.search(r"(?<![A-Za-z0-9_./:-])" + token + r"(?![A-Za-z0-9_/])", source):
+            before = left[:match.start()]
+            model = re.search(r"(?<![A-Za-z0-9_./-])[A-Z][A-Za-z0-9]{1,15}[-‑‐]\d{1,4}[ \xa0]$", before)
+            if model and model[0][:-1].replace("‑", "-").replace("‐", "-") + " " + number + unit[0] in source:
+                return model[0] + number
+            return (before[-1:] if before.endswith(("（", "(")) else "") + number
+    cite = re.search(r"(?:\[|(?<=[、, ]))([A-Z]{2,6})$", left)
+    year = re.match(r"(\d{2}[a-z]?)(?=\])", right)
+    if cite and year and re.search(r"(?<![A-Za-z0-9])" + cite[1] + year[1] + r"\]", source):
+        return cite[0]
+    return ""
+
+
 def _rejoin_wrapped_tokens(src_page, page) -> int:
-    """Pull orphaned line-end `(` before subfig labels or split ASCII word heads down.
+    """Reunite split words, subfigure labels, measurements and citations.
 
     Operates strictly on single-stream pages with plain `[BT, Tf, TD, Tj, ET]`
     glyph draws so math/vector drawings and column margins are never disturbed.
@@ -3135,7 +3181,8 @@ def _rejoin_wrapped_tokens(src_page, page) -> int:
     runs = fg.read_runs(page, ops)
     if len(runs) < 4:
         return 0
-    src_words = {w.lower() for w in _ASCII_WORD_RE.findall(src_page.get_text("text"))}
+    source = src_page.get_text("text")
+    src_words = {w.lower() for w in _ASCII_WORD_RE.findall(source)}
 
     # Group sequential runs into visual lines inside the same column stream,
     # keeping raised/lowered inline math scripts (e.g. `10^-1`) on their host line.
@@ -3174,9 +3221,9 @@ def _rejoin_wrapped_tokens(src_page, page) -> int:
     if len(lines) < 2:
         return 0
 
-    def _is_td_safe(r) -> bool:
+    def _is_td_safe(r, *, allow_math=False) -> bool:
         return (
-            not r.math
+            (allow_math or not r.math)
             and r.safe
             and [o.name for o in ops[r.pos - 3:r.pos + 2]] == list(_SAFE_DRAW_OPS)
             and abs(ops[r.pos - 1].operands[0][1] - r.x) <= 0.05
@@ -3208,7 +3255,7 @@ def _rejoin_wrapped_tokens(src_page, page) -> int:
     # Collect short thin vector strokes (overbars/fraction bars/radicals) so we
     # never shift a `Tm` formula whose vector bar would be left behind.
     short_strokes = []
-    for d in page.get_drawings():
+    for d in drawing_bounds.paths(page):
         dr = d.get("rect")
         if dr and dr.width <= 32.0 and dr.height <= 14.0:
             short_strokes.append(dr)
@@ -3252,7 +3299,47 @@ def _rejoin_wrapped_tokens(src_page, page) -> int:
             continue
         if n_first.x > prev_ln[0].x + 28.0:
             continue
-        if not all(_is_shift_safe(r) for r in next_ln[n_start:]):
+        # If the next line is full, try bringing a short citation year back
+        # to its prefix. Use the source column edge, never the page width.
+        if (not n_start and p_end == len(prev_ln) and len(next_ln) >= 4
+                and p_last.text.isupper() and n_first.text.isdigit()):
+            left = "".join(r.text for r in prev_ln)
+            right = "".join(r.text for r in next_ln)
+            prefix = _wrapped_prefix(left, right, source)
+            year = next_ln[:3]
+            if (prefix and re.fullmatch(r"\d\d\]", "".join(r.text for r in year))
+                    and all(_is_td_safe(r) and abs(r.y - n_first.y) < 0.1 * em for r in year)
+                    and all(abs(a.right - b.x) < 0.2 * em for a, b in zip(year, year[1:]))):
+                edge = p_last.right + year[-1].right - n_first.x
+                margins = [b[2] for b in src_page.get_text("blocks") if b[6] == 0
+                           and abs(b[0] - n_first.x) < em and abs(b[2] - p_last.right) <= 2.5 * em]
+                # Include inline superscripts which the visual grouping may
+                # have split into separate runs. Reject any adjacent columns.
+                row = [r for r in runs if abs(r.y - n_first.y) < 0.65 * em and r.x >= n_first.x - 0.1]
+                if (margins and edge <= min(page.rect.width - em, max(margins) + 0.4 * em)
+                        and row[:3] == year and len(row) > 3
+                        and not any(r.right > p_last.right + 0.1 and r.x < edge + 0.1 * em
+                                    and abs(r.y - p_last.y) < 0.65 * em for r in runs)
+                        and all(-0.2 * em <= b.x - a.right <= em for a, b in zip(row, row[1:]))
+                        and all(_is_shift_safe(r) or (r.math and re.fullmatch(r"[A-Za-z.]", r.text)
+                                and _is_td_safe(r, allow_math=True)) for r in row)
+                        and not any(dr.y1 >= n_first.y - em and dr.y0 <= n_first.y + 0.3 * em
+                                    for dr in short_strokes)):
+                    for r in year:
+                        td = ops[r.pos - 1]
+                        nx = p_last.right + r.x - n_first.x
+                        edits.append((td.start, td.end, f" {nx:.5f} {page_h - p_last.y:.5f} TD ".encode("ascii")))
+                    for r in row[3:]:
+                        edits.append(_shift_x_edit(r, n_first.x - row[3].x))
+                    touched_lines.update(k for k, line in enumerate(lines)
+                                         if abs(line[0].y - n_first.y) < 0.65 * em)
+                    touched_lines.add(i)
+                    continue
+        numeric_wrap = n_first.text.isdigit() and (p_last.text == "." or p_last.text.isdigit())
+        def movable(r):
+            return _is_shift_safe(r) or (numeric_wrap and r.text in ("µ", "μ")
+                                         and _is_td_safe(r, allow_math=True))
+        if not all(movable(r) for r in next_ln[n_start:]):
             continue
         has_tm = any(ops[r.pos - 1].name == "Tm" for r in next_ln[n_start:])
         if has_tm and short_strokes:
@@ -3308,6 +3395,24 @@ def _rejoin_wrapped_tokens(src_page, page) -> int:
                     ):
                         move_runs = tail
 
+        # A typesetter may split one physical line into several runs around
+        # superscripts. Do not move a fragment into a neighbouring text run.
+        if (not move_runs and p_end == len(prev_ln) and not n_start and not has_tm
+                and (numeric_wrap or (p_last.text.isdigit() and n_first.text.isupper())
+                     or (p_last.text.isupper() and n_first.text.isdigit()))):
+            left = "".join(r.text for r in prev_ln)
+            right = "".join(r.text for r in next_ln)
+            prefix = _wrapped_prefix(left, right, source)
+            if prefix and len(prefix) < p_end and (
+                    abs(prev_ln[0].x - n_first.x) < 3 * em
+                    or any(abs(r.y - p_last.y) < 0.2 * em and abs(r.x - n_first.x) < 3 * em
+                           for r in runs)):
+                tail = prev_ln[-len(prefix):]
+                if (all(len(r.text) == 1 and _is_td_safe(r) and abs(r.y - p_last.y) < 0.1 * em
+                        for r in tail)
+                        and all(abs(a.right - b.x) <= 0.2 * em for a, b in zip(tail, tail[1:]))
+                        and all(abs(r.y - n_first.y) < 0.1 * em for r in next_ln)):
+                    move_runs = tail
         if not move_runs:
             continue
         x0 = move_runs[0].x
@@ -3317,6 +3422,10 @@ def _rejoin_wrapped_tokens(src_page, page) -> int:
             continue
         next_right = max(r.right for r in next_ln[n_start:])
         if next_right + dx > _col_right(i + 1):
+            continue
+        if any(abs(r.y - n_first.y) < 0.75 * em and r.right > next_right
+               and r.x < next_right + dx + 0.1 * em
+               for line in lines if line is not next_ln for r in line):
             continue
         target_x = n_first.x
         target_pdf_y = page_h - n_first.y
@@ -3598,7 +3707,7 @@ def _restore_runin_heading_gaps(src_page, page) -> int:
     return len(edits)
 
 
-def fix_file(path, source_path) -> int:
+def fix_file(path, source_path, *, indices=None) -> int:
     """Close split-line holes, unwrap same-line overlaps, fix underlines, banners, brackets, and column positions."""
     try:
         src = pymupdf.open(str(source_path))
@@ -3609,7 +3718,7 @@ def fix_file(path, source_path) -> int:
     try:
         doc = pymupdf.open(str(path))
         try:
-            for number in range(min(doc.page_count, src.page_count)):
+            for number in (range(min(doc.page_count, src.page_count)) if indices is None else indices):
                 page = doc[number]
                 try:
                     changed = 0

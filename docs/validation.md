@@ -28,6 +28,27 @@ The 357 defects have not been recounted by hand to the same standard, so there i
 
 The 5 outputs are the translated PDF, the right side of the bilingual PDF, and the DFKai-SB, Microsoft JhengHei and PMingLiU versions. They are not five separate translations.
 
+## Paper tests for 1.1.3
+
+Eight public papers, 169 pages, translated in full with deepseek-v4.1-flash.
+
+| Paper | Pages | Focus |
+| --- | ---: | --- |
+| [GPT-3](https://arxiv.org/abs/2005.14165) | 75 | Long document, resuming, retranslating selected pages |
+| [ResNet](https://arxiv.org/abs/1512.03385) | 12 | Two columns, architecture diagrams, dense tables |
+| [DDPM](https://arxiv.org/abs/2006.11239) | 25 | Dense equations, numbered derivations |
+| [APOGEE](https://arxiv.org/abs/1606.01762) | 35 | Table across pages, scientific units, vector plots |
+| One paper each in finance, electronics, physics and software engineering | 22 | Conditional probabilities, circuit diagrams, dense vector plots, charts |
+
+| Check | Result |
+| --- | --- |
+| Source links | All targets kept: 398 in GPT-3, 735 in ResNet, DDPM and APOGEE, 166 in the other four |
+| Source side of the bilingual PDF | The 94 pages outside GPT-3 render the same as the original |
+| Table across pages | APOGEE Table 2: text and order match in all 50 rows of 8 columns |
+| Resuming | GPT-3 resumed at page 33; the first 32 pages did not change |
+| Retranslating selected pages | Only page 27 of GPT-3 changed; the other 74 pages did not |
+| Changing fonts and exporting | Two pages of the physics paper with dense vector plots: 17.57 s → 11.34 s (one sample, measured once each) |
+
 ## Offline regression
 
 The same 220 pages before and after the last round of layout fixes:
@@ -52,6 +73,9 @@ Three-part images show the source, an earlier output and a later output, from le
 
 ## Automated tests and installation
 
+- 1.1.3: 528 Python tests, 522 passed and 6 skipped because optional samples were missing. The 15 batching checks and 9 Node copy tests also passed.
+- 1.1.3 interface compared with 1.1.2: screenshots of the home page, settings and reader are pixel-identical at 1280 × 800 and 390 × 844. Only the text and button labels in the translation dialog changed.
+- Updating from 1.1.2 to 1.1.3 was tested in an isolated folder with the 1.1.2 updater. The backup of the old version, the 75-page library document and the hash of its source were correct. The test used a candidate ZIP built before the release.
 - 1.1.2: 489 Python tests, 483 passed and 6 skipped because optional samples were missing. The 15 batching checks and 9 Node copy tests also passed.
 - 1.1.2 layout compared with 1.1.1 on 79 pages of three sample files: text moved on 4 pages, all from the citation comma and table name fixes; title boxes on some pages end 1–4 pt higher. The translations were mock data, so this covers layout only.
 - 1.1.1: 459 Python tests, 453 passed and 6 skipped because optional samples were missing (30 are skipped in a clean checkout without the test PDFs). All 9 Node copy tests passed.
@@ -69,4 +93,5 @@ Three-part images show the source, an earlier output and a later output, from le
 - The comma after a citation belongs to the original citation mark. When the translation changes the word order, it can end up in the middle of a clause.
 - A longer translated name in a narrow table cell is set smaller, and the subscript of an inline formula can wrap to the start of the next line.
 - Fractions already scrambled before 1.1.1 can't be restored by reopening the document. Translate those pages again.
+- The 1.1.3 fixes for fraction bars, radicals and Å depend on recognizable TeX fonts and separate strokes. They don't cover every math font or scanned images.
 - These tests check layout and interaction. They don't evaluate the meaning of the translation.

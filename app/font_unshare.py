@@ -130,7 +130,7 @@ def _shared_forms(doc: pymupdf.Document) -> set[int]:
     return {x for x, n in count.items() if n > 1}
 
 
-def _demote_numeric_math_punct(doc: pymupdf.Document) -> int:
+def _demote_numeric_math_punct(doc: pymupdf.Document, indices=None) -> int:
     """Switch math-italic decimal `.` / thousands `,` between digits to the page's plain text font.
 
     Some TeX math font setups (e.g. LibertineMathMI) encode numeric `.` and `,`
@@ -142,7 +142,7 @@ def _demote_numeric_math_punct(doc: pymupdf.Document) -> int:
     """
     import formula_groups as fg
     changed = 0
-    for page in doc:
+    for page in (doc if indices is None else (doc[i] for i in indices)):
         if page.rotation or len(page.get_contents()) != 1:
             continue
         try:
@@ -226,13 +226,50 @@ def _demote_numeric_math_punct(doc: pymupdf.Document) -> int:
     return changed
 
 
-def unshare_fonts(src: Path, dst: Path, reorder: bool = True, *, groups=None) -> tuple[int, int]:
+# LaTeXiT stores an editable equation as invisible, microscopic text inside
+# a Form. The translation writer can turn that payload into searchable text.
+# Match only this isolated text object, never ordinary OCR or visible content.
+_LATEXIT = re.compile(
+    rb'(?<!\S)3\s+Tr\s+q\s+(?:[-\d.]+\s+){6}cm\s+'
+    rb'(?P<text>BT\s+0\.0001\s+Tc\s+0\.000001\s+0\s+0\s+0\.000001\s+0\s+0\s+Tm\s+'
+    rb'/[\w.-]+\s+1\s+Tf\s+\(<latexit\s+sha1_base64="[A-Za-z0-9+/=]+">'
+    rb'[A-Za-z0-9+/=\s]+</latexit>\)\s*Tj\s+ET)(?=\s+Q\b)')
+
+
+def clean_latexit(data):
+    return _LATEXIT.sub(lambda m: data[m.start():m.start('text')], data)
+
+
+def _strip_latexit(doc, indices):
+    seen = set()
+    for i in indices:
+        for ref, *_ in doc[i].get_xobjects():
+            if not ref or ref in seen:
+                continue
+            seen.add(ref)
+            data = doc.xref_stream(ref)
+            if not data or b'<latexit' not in data:
+                continue
+            updated = clean_latexit(data)
+            if updated != data:
+                doc.update_stream(ref, updated)
+
+
+def unshare_fonts(src: Path, dst: Path, reorder: bool = True, *, groups=None, indices=None, progress=None) -> tuple[int, int]:
     """Write src to dst with per-page font objects and glyphs in reading order.
 
     Returns (fonts copied, glyphs moved).
     """
     with pymupdf.open(src) as doc:
         pages = doc.page_count
+        selected = range(pages) if indices is None else tuple(indices)
+
+        def steps(stage):
+            for i, number in enumerate(selected, 1):
+                if progress:
+                    progress(stage, i, len(selected))
+                yield number
+
         seen: set[int] = set()
         forms = _shared_forms(doc)
         copies = 0
@@ -249,14 +286,15 @@ def unshare_fonts(src: Path, dst: Path, reorder: bool = True, *, groups=None) ->
         # alive trips PyMuPDF's reference-count assertion on the last page.
         page = None
         if fixes.on("formulagroups"):
-            demoted = _demote_numeric_math_punct(doc)
+            _strip_latexit(doc, steps("排除隱藏公式資料"))
+            demoted = _demote_numeric_math_punct(doc, steps("辨識數字與標點"))
             if demoted:
                 logger.info("engine input: %d math-font numeric punct glyphs switched to plain text font", demoted)
         if groups is not None and fixes.on('formulagroups'):
             import formula_restore
-            groups.update(formula_restore.pack(doc))
-        bars = overbars.nudge_overbars(doc) if fixes.on("overbars") else 0
-        moved = text_order.reorder_document(doc) if reorder and fixes.on("textorder") else 0
+            groups.update(formula_restore.pack(doc, steps("整理公式")))
+        bars = overbars.nudge_overbars(doc, steps("檢查公式上橫線")) if fixes.on("overbars") else 0
+        moved = text_order.reorder_document(doc, steps("整理文字順序")) if reorder and fixes.on("textorder") else 0
         if bars or moved:
             logger.info("engine input: %d overbar strokes made movable, %d glyphs put in line order",
                         bars, moved)
@@ -267,12 +305,12 @@ def unshare_fonts(src: Path, dst: Path, reorder: bool = True, *, groups=None) ->
     return copies, moved
 
 
-def engine_input(src: Path, work: Path, groups=None) -> Path:
+def engine_input(src: Path, work: Path, groups=None, *, indices=None, progress=None) -> Path:
     """Return the PDF to hand to the engine: a per-page-font copy, or src itself on failure."""
     dst = work / src.name
     try:
         work.mkdir(parents=True, exist_ok=True)
-        copies, moved = unshare_fonts(src, dst, groups=groups)
+        copies, moved = unshare_fonts(src, dst, groups=groups, indices=indices, progress=progress)
         logger.info("engine input: %d font references made per page, %d glyphs put in line order",
                     copies, moved)
         return dst

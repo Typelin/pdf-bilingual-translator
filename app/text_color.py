@@ -620,7 +620,7 @@ def _fix_page(doc, page, source_page):
     return changed
 
 
-def fix_file(path, source_path) -> int:
+def fix_file(path, source_path, *, indices=None) -> int:
     """Correct blue link glyphs in a translated mono PDF; return edited glyphs."""
     try:
         src = pymupdf.open(str(source_path))
@@ -632,7 +632,7 @@ def fix_file(path, source_path) -> int:
     try:
         doc = pymupdf.open(str(path))
         try:
-            for number in range(doc.page_count):
+            for number in (range(doc.page_count) if indices is None else indices):
                 if number >= src.page_count:
                     break
                 try:

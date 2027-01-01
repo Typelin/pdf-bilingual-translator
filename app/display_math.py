@@ -129,6 +129,31 @@ def _bands(gs, em):
         yield band
 
 
+def _tagged_bands(side, em):
+    """Separate aligned numbered derivations before applying the height limit."""
+    for rows in _bands(side, em):
+        tags = []
+        for row in rows:
+            label = _LABEL.search(''.join(g.char for g in row))
+            if label and label.start() and row[label.start()].x - row[label.start()-1].box[2] > em:
+                tags.append(row[label.start()])
+        if (len(tags) < 2 or max(g.x for g in tags) - min(g.x for g in tags) > em
+                or any(b.y - a.y < 2*em for a, b in zip(tags, tags[1:]))):
+            yield rows
+            continue
+        start = 0
+        for a, b in zip(tags, tags[1:]):
+            # Tall TeX brackets have an origin at the top of the glyph.
+            cut = (a.y + b.y) / 2 - .25*em
+            end = next((i for i in range(start, len(rows))
+                        if median((g.box[1]+g.box[3])/2 for g in rows[i]) > cut), len(rows))
+            if end > start:
+                yield rows[start:end]
+            start = end
+        if start < len(rows):
+            yield rows[start:]
+
+
 def _rules(page, em):
     """Horizontal strokes, filled strips and inline TeX image-mask rules."""
     for kind, rect, *_ in page.get_bboxlog():
@@ -217,7 +242,7 @@ def _protect(page, boxes):
     rules = list(_rules(page, em))
     result = list(boxes)
     for side in _columns(gs, page.rect.width, em):
-        for rows in _bands(side, em):
+        for rows in _tagged_bands(side, em):
             candidate = _candidate(rows, em, rules)
             if not candidate:
                 continue
@@ -255,6 +280,13 @@ def _protect(page, boxes):
                 # The model may already overlap a neighboring isolated tag.
                 # Preserve the tag independently and never enlarge this overlap.
                 if b[2] == 'isolate_formula' and any(_rect(old).contains(r & br) for old in merged):
+                    continue
+                # Adjacent numbered displays can share a fraction of a point
+                # of padding. Trim only empty padding, never a glyph centre.
+                if (not merged and b[2] == 'isolate_formula' and fraction
+                        and 0 < r.y1 - br.y0 < .12 * em
+                        and all((g.box[1]+g.box[3])/2 < br.y0-.2 for row in rows for g in row)):
+                    r.y1 = br.y0 - .1
                     continue
                 if b[2] == 'formula_caption':
                     continue

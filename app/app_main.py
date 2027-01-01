@@ -38,7 +38,7 @@ from lan import COOKIE, COOKIE_MAX_AGE, LanAccess, is_loopback
 from updater import Updater, UpdateError
 
 APP_ID = "pdf-bilingual-translator"
-APP_VERSION = "1.1.2"
+APP_VERSION = "1.1.3"
 APP_DIR = Path(__file__).resolve().parent
 ROOT_DIR = APP_DIR.parent
 DATA_DIR = Path(os.environ.get("PDF_TRANSLATOR_DATA") or ROOT_DIR / "data")
@@ -187,6 +187,9 @@ def build_settings(profile_id: str, out_dir: Path, pages: str | None, lang_in: s
         os.environ[batching.CONCURRENCY_ENV] = str(max(1, t.qps))
         os.environ.setdefault(batching.BATCH_CHARS_ENV, str(batching.DEFAULT_BATCH_CHARS))
     c.pdf.pages = pages
+    # pdf_merge creates the bilingual copy from corrected pages and links.
+    # The engine's uncorrected dual file would be thrown away on every chunk.
+    c.pdf.no_dual = True
     if p["kind"] == "free":
         setattr(c, p["engine"], True)
         t.no_auto_extract_glossary = True
@@ -527,12 +530,16 @@ async def translate(doc_id: str, request: Request):
     model = profile.get("model") or profile.get("engine") or ""
     if body.get("expected_model", model) != model:
         raise ValueError("服務模型已變更，請重新整理後確認翻譯範圍。")
-    if (prev.get("profile_id") == profile["id"] and prev.get("model") == model
-            and prev.get("lang_in", "en") == lang_in
-            and not ignore_cache and library.path(doc_id, "mono").exists()):
+    compatible = (prev.get("profile_id") == profile["id"] and prev.get("model") == model
+                  and prev.get("lang_in", "en") == lang_in and prev.get("has_mono")
+                  and library.path(doc_id, "mono").is_file())
+    preserve = bool(ignore_cache and body.get("preserve_other_pages") and pages is not None)
+    if preserve and not compatible:
+        raise ValueError("舊譯本或翻譯設定已變更，請重新整理後確認翻譯範圍。")
+    if compatible and (not ignore_cache or preserve):
         merged = spec_to_set(pages, meta["pages"]) | spec_to_set(prev.get("pages"), meta["pages"])
         pages = set_to_spec(merged, meta["pages"])
-    request.app.state.jobs.submit(doc_id, pages, profile, lang_in, ignore_cache, requested)
+    request.app.state.jobs.submit(doc_id, pages, profile, lang_in, ignore_cache, requested, preserve_other_pages=preserve)
     return _download_status(library.get(doc_id))
 
 

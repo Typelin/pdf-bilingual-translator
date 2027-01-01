@@ -250,9 +250,9 @@ def nudge_page(doc, page) -> int:
     return len(edits)
 
 
-def nudge_overbars(doc) -> int:
+def nudge_overbars(doc, indices=None) -> int:
     total = 0
-    for number in range(doc.page_count):
+    for number in (range(doc.page_count) if indices is None else indices):
         try:
             total += nudge_page(doc, doc[number])
         except Exception:

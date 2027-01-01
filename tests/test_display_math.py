@@ -41,6 +41,16 @@ class Page:
 
 
 class DisplayMathTests(unittest.TestCase):
+    def test_numbered_derivation_split_before_height_check(self):
+        p = Page()
+        for i in range(5):
+            y = 130 + i * 32
+            p.put("u=v+wxyz", 110, y).put(f"({i+10})", 470, y, font="Times")
+            p.put("abc", 130, y-7).put("xyz", 130, y+7)
+        bands = list(dm._tagged_bands(list(dm._glyphs(p)), 10))
+        self.assertEqual([len(band) for band in bands], [3] * 5)
+        self.assertEqual(len(dm.protect(p, [])), 5)
+
     def test_missing_display_and_separate_caption(self):
         p = Page().put('By definition', 220, 76, 'Times').put('α=β+γ+δ', 250, 100)
         p.put('(3.1)', 350, 100, 'Times').put('where', 220, 123, 'Times')

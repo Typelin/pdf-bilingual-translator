@@ -32,7 +32,9 @@ def replace_pages(base, new, pages) -> None:
     for n in sorted(pages):
         i = n - 1
         base.delete_page(i)
-        base.insert_pdf(new, from_page=i, to_page=i, start_at=i)
+        # Navigation is rebuilt from the source below. Copying a relative URI
+        # here would turn it into a second annotation with a Launch action.
+        base.insert_pdf(new, from_page=i, to_page=i, start_at=i, links=False)
 
 
 def assemble(original, chunk, base_raw, base_styled, choice, pages, out, last) -> dict:
@@ -50,6 +52,9 @@ def assemble(original, chunk, base_raw, base_styled, choice, pages, out, last) -
                 replace_pages(raw, new, pages)
             engine_aliases.restore(src, raw, pages)
             text_order.restore_inline_maps(raw)
+            import native_figures
+            native_figures.restore(src, raw, pages)
+            native_figures.restore_type3(raw, pages)
             for n in pages:
                 code_spaces.restore(src[n - 1], raw[n - 1])
             raw_boxes = restore_navigation(src, raw, selected=selected)
@@ -114,8 +119,26 @@ async def assemble_files(original, chunk, base_raw, base_styled, choice, pages, 
     spec.write_text(json.dumps([str(original), str(chunk), str(base_raw) if base_raw else None,
                                 str(base_styled) if base_styled else None, choice, sorted(pages),
                                 str(out), last]), "utf-8")
+    return await _worker(spec, "merge")
+
+
+async def polish_files(mono: Path, source: Path, pages: list[int]) -> dict:
+    """Postprocess this chunk in isolation before restoring formula glyphs."""
+    spec = mono.parent / "polish.json"
+    spec.write_text(json.dumps([str(mono), str(source), [page - 1 for page in pages]]), "utf-8")
+    return await _worker(spec, "polish")
+
+
+def polish(mono, source, indices):
+    import fixes, reflow, text_color, text_layer
+    return {name: module.fix_file(mono, source, indices=indices)
+            for name, module in (("textcolor", text_color), ("reflow", reflow), ("textlayer", text_layer))
+            if fixes.on(name)}
+
+
+async def _worker(spec, operation):
     child = await asyncio.create_subprocess_exec(
-        sys.executable, "-I", "-X", "utf8", str(Path(__file__).resolve()), str(spec),
+        sys.executable, "-I", "-X", "utf8", str(Path(__file__).resolve()), str(spec), operation,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
     try:
         stdout, stderr = await child.communicate()
@@ -126,7 +149,8 @@ async def assemble_files(original, chunk, base_raw, base_styled, choice, pages, 
         raise
     if child.returncode:
         detail = stderr.decode("utf-8", "replace").strip().splitlines()[-1:] or [""]
-        raise RuntimeError(f"無法把譯好的頁面合併進 PDF：{detail[0][:200]}")
+        message = "無法修整譯文版面" if operation == "polish" else "無法把譯好的頁面合併進 PDF"
+        raise RuntimeError(f"{message}：{detail[0][:200]}")
     return parse_merge_result(stdout)
 
 
@@ -136,4 +160,5 @@ if __name__ == "__main__":
     fitz.TOOLS.mupdf_display_errors(False)
     fitz.TOOLS.mupdf_display_warnings(False)
     args = json.loads(Path(sys.argv[1]).read_text("utf-8"))
-    print(json.dumps(assemble(*args)), flush=True)
+    action = polish if sys.argv[2:] == ["polish"] else assemble
+    print(json.dumps(action(*args)), flush=True)

@@ -1482,6 +1482,88 @@ def _release_body_row(boxes, glyphs, rect):
     return out
 
 
+def _inline_equation_references(boxes, lines):
+    """Release a prose citation misclassified as a separate equation tag."""
+    prose = [[v for _, v in item[0]] for item in boxes if item[2] == "plain text"]
+    if not prose:
+        return boxes
+    keep = []
+    for item in boxes:
+        if item[2] == "formula_caption":
+            x, y, right, bottom = [v for _, v in item[0]]
+            mid = (y + bottom) / 2
+            h = bottom - y
+            if (h > 0 and any(a <= x and right <= c+1 and b <= mid < d-h
+                              and any(a <= l[0] < x and 0 <= x-l[2] < 3*h
+                                      and abs((l[1]+l[3])/2-mid) < .32*h
+                                      and re.search(r"\b(?:in|from|see|by|using|eq\.?)$", l[4].strip(), re.I)
+                                      for l in lines)
+                              for a,b,c,d in prose)
+                    and any(abs(l[0]-x) < .5*h and abs((l[1]+l[3])/2-mid) < .32*h
+                            and re.fullmatch(r"\(\d+[a-z]?\)[,.;:]", l[4].strip()) for l in lines)):
+                continue
+        keep.append(item)
+    return keep
+
+
+def _protect_dimension_labels(page, boxes, lines):
+    """Keep compact, comma-separated layer specs intact between table rules."""
+    candidates = [l for l in lines if 0 < l[3] - l[1] <= 9 and len(l[4]) <= 65
+                  and l[4].count(",") >= 2 and re.search(r"\b\d{2,6}-[dD]\b", l[4])]
+    if not candidates:
+        return boxes
+    rules = page_rules(page)
+    result = list(boxes)
+    for x, y, right, bottom, *_ in candidates:
+        boundaries = [b for a, b, c in rules if a <= x and right <= c]
+        if not (any(0 <= y - b < 3 for b in boundaries)
+                and any(0 <= b - bottom < 3 for b in boundaries)):
+            continue
+        rect = (x - .4, y, right + .4, bottom)
+        result.append((tuple((64, v) for v in rect), TEXT_SCORE, "isolate_formula"))
+    return result
+
+
+def protect_author_grid(page, boxes, lines):
+    """Keep multi-column author grids above the abstract in their original type."""
+    top = next((l[1] for l in lines if l[4].strip().casefold() == "abstract"), None)
+    if top is None or top > page.rect.height * .65:
+        return boxes
+    rows = []
+    for line in sorted((l for l in lines if l[3] < top), key=lambda l: l[1]):
+        if not rows or line[1] - rows[-1][0][1] > 3:
+            rows.append([])
+        rows[-1].append(line)
+
+    def name(text):
+        parts = text.strip().rstrip("*∗†‡0123456789").split()
+        return (2 <= len(parts) <= 5 and all(s[0].isupper() and
+                all(c.isalpha() or c in ".-'’" for c in s) for s in parts))
+
+    candidates = []
+    for row in rows:
+        if len(row) < 3 or not all(name(l[4]) for l in row):
+            continue
+        r = _union(row)
+        if abs(r[0] + r[2] - page.rect.width) < 24:
+            candidates.append(row)
+    if len(candidates) < 2 or not any(re.search(r"[∗*†‡]", l[4]) for row in candidates for l in row):
+        return boxes
+    names = [l for row in candidates for l in row]
+    result = []
+    for item in boxes:
+        rect = [x[1] for x in item[0]]
+        if not any(_inside(l, rect) for l in names):
+            result.append(item)
+        elif any(_inside(l, rect) and l not in names for l in lines):
+            return boxes  # do not swallow a title, abstract or affiliation
+    for row in candidates:
+        x, y, right, bottom = _union(row)
+        result.append((tuple((64, v) for v in (x - .5, y, right + .5, bottom)),
+                       TEXT_SCORE, "isolate_formula"))
+    return result
+
+
 def split_title_block(page, boxes):
     """Give each centered author or affiliation row above the abstract its own box.
 
@@ -1670,6 +1752,13 @@ def _pin_table_values(boxes, lines, words, rect, as_box, rules=None):
             mid = (l[1] + l[3]) / 2
             ws = sorted((w for w in words if w[1] <= mid <= w[3] and w[0] >= l[0] - 1.0 and w[2] <= l[2] + 1.0),
                         key=lambda w: w[0])
+            # Keep a complete bracketed citation out of the adjacent translated
+            # label. A colour/font change inside the link can split its digits.
+            if (len(ws) >= 2 and re.fullmatch(r"\[[A-Za-z]{2,12}\+?\d{2,4}[a-z]?\]", ws[-1][4])
+                    and ws[-1][0] - ws[-2][2] >= 2 and abs(ws[-1][2] - l[2]) < 1):
+                pins.append(ws[-1])
+                out.append(as_box(_pin(_union(ws[:-1])), "plain text"))
+                continue
             tail = []
             for w in reversed(ws):
                 t = w[4]
@@ -2591,6 +2680,12 @@ def patch() -> None:
                     boxes = _table_note_cells(src, boxes)
                 except (RuntimeError, ValueError, TypeError, KeyError, IndexError):
                     pass
+            if page.page_number == 0 and not src.rotation and fixes.on("headingbounds"):
+                boxes = protect_author_grid(src, boxes, plines)
+            if fixes.on("tablevalues"):
+                boxes = _protect_dimension_labels(src, boxes, plines)
+            if fixes.on("displaymath"):
+                boxes = _inline_equation_references(boxes, plines)
             if fixed_dump:
                 with open(fixed_dump, "a", encoding="utf-8") as f:
                     f.write(json.dumps({"page": page.page_number, "boxes": [[[c[1] for c in b[0]], b[1], b[2]] for b in boxes]}) + "\n")

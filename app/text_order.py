@@ -1095,9 +1095,9 @@ def _differs(a: bytes, b: bytes) -> int:
     return sum(1 for x, y in zip(a, b) if abs(x - y) > 64)
 
 
-def reorder_document(doc: pymupdf.Document) -> int:
+def reorder_document(doc: pymupdf.Document, indices=None) -> int:
     total = 0
-    for number in range(doc.page_count):
+    for number in (range(doc.page_count) if indices is None else indices):
         try:
             total += reorder_page(doc, doc[number])
         except Unsupported as exc:
